@@ -864,7 +864,7 @@ const FAILURE_BODY_PREVIEW_TIMEOUT_MS = 300;
  * The read is cancelled on the current request signal and on a short deadline.
  */
 async function readFailureBodyPreview(response: Response, signal?: AbortSignal): Promise<string | undefined> {
-  let clone: Response;
+  let clone: Pick<Response, "body">;
   try {
     clone = response.clone();
   } catch {
@@ -922,7 +922,7 @@ function failureEvidenceFromResponse(status: number, statusText: string, preview
 
 /** Live-session surface the hook needs; only shape facts are read. */
 interface LiveAgent {
-  continue?: (signal?: AbortSignal) => Promise<void>;
+  continue?: (signal?: AbortSignal, options?: { queuedOnly?: boolean }) => Promise<void>;
   streamFn?: StreamFnLike;
   __pvpContinueWrapped?: boolean;
   __pvpStreamWrapped?: boolean;
@@ -982,10 +982,14 @@ export function installPvpRetryHook(
         // many prompts and many native retries.
         if (!agent.__pvpContinueWrapped && typeof agent.continue === "function") {
           const origContinue = agent.continue;
-          const wrappedContinue = async function (this: LiveAgent, signal?: AbortSignal) {
+          const wrappedContinue = async function (
+            this: LiveAgent,
+            signal?: AbortSignal,
+            continueOptions?: { queuedOnly?: boolean }
+          ) {
             const envelope = controller.pendingFailureEnvelope;
             if (!envelope) {
-              return origContinue.call(this, signal);
+              return origContinue.call(this, signal, continueOptions);
             }
             const proceed = await controller.awaitRetryGate(
               envelope.message,
@@ -999,10 +1003,10 @@ export function installPvpRetryHook(
               // Native abort must start before this owned continuation ends:
               // its cancelled result must yield, not enter transport recovery.
               void session.abort({ reason: error.message });
-              return origContinue.call(this, signal?.aborted ? signal : AbortSignal.abort(error));
+              return origContinue.call(this, signal?.aborted ? signal : AbortSignal.abort(error), continueOptions);
             }
             controller.recordRetryAttempt(controller.lastUi, envelope.error);
-            return origContinue.call(this, signal);
+            return origContinue.call(this, signal, continueOptions);
           };
           agent.continue = wrappedContinue;
           agent.__pvpContinueWrapped = true;

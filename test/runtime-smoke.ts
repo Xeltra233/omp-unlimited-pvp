@@ -1,24 +1,26 @@
 /** Run explicitly in an isolated OMP installation; real SDK loop, synthetic provider stream. */
 import assert from "node:assert/strict";
-import { Settings, SessionManager, createAgentSession } from "@oh-my-pi/pi-coding-agent";
+import { AgentSession, AuthStorage, Settings, SessionManager, createAgentSession } from "@oh-my-pi/pi-coding-agent";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import * as catalog from "@oh-my-pi/pi-catalog";
 import pvp from "../src/index.ts";
 import { adaptSettings } from "../src/settings-compat.ts";
-import { TurnRecovery } from "@oh-my-pi/pi-coding-agent/session/turn-recovery";
-const originalRecovery = TurnRecovery.prototype.handleRetryableError;
+const originalPrompt = AgentSession.prototype.prompt;
 
 const settings = await Settings.init({ inMemory: true, overrides: { "retry.enabled": false } });
 const adapter = await adaptSettings(settings);
 const baseline = adapter.get?.("retry.maxRetries");
 const model = catalog.getBundledModel("openai", "gpt-4o");
 assert(model, "bundled fixture model exists");
+const authStorage = await AuthStorage.create(":memory:");
+authStorage.keys.setRuntime(model.provider, "fixture-not-a-secret");
 const { session, extensionsResult } = await createAgentSession({
   cwd: process.cwd(), agentDir: `${process.cwd()}/isolated`, settings, model,
   sessionManager: SessionManager.inMemory(), extensions: [pvp],
   disableExtensionDiscovery: true, enableMCP: false, enableLsp: false, enableIrc: false,
   skipPythonPreflight: true, toolNames: [], skills: [], rules: [], contextFiles: [],
   promptTemplates: [], slashCommands: [],
+  authStorage, cacheWarming: "off",
 });
 assert.equal(extensionsResult.errors.length, 0);
 assert(session.extensionRunner?.getCommand("pvp"), "extension really loaded");
@@ -103,7 +105,8 @@ try {
     abortAttempts: attempts, userMessages: users(), model: session.model?.id, retryDelays: delays }));
 } finally {
   await session.dispose();
+  authStorage.close();
 }
 assert.equal(adapter.get?.("retry.maxRetries"), baseline, "shutdown restores settings");
-assert.equal(TurnRecovery.prototype.handleRetryableError, originalRecovery, "shutdown removes recovery hook");
+assert.equal(AgentSession.prototype.prompt, originalPrompt, "shutdown removes the live prompt hook");
 console.log("shutdown cleanup PASS");

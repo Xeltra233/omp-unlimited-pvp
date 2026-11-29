@@ -42,7 +42,7 @@ await writeFile(join(agentDir, "config.yml"), JSON.stringify({
 const command = process.env.OMP_EXECUTABLE ?? process.execPath;
 const args = [
   ...(process.env.OMP_EXECUTABLE ? [] : [join(repo, "node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js")]),
-  "--mode", "rpc", "--no-extensions", "--no-skills", "--no-tools", "--no-session", "--no-rules",
+  "--mode", "rpc", "--no-extensions", "--no-skills", "--no-session", "--no-rules", "--no-lsp",
   "-e", join(repo, "src/index.ts"), "-e", join(here, "gate-cancel-host.ts"), "--thinking", "off",
 ];
 const child = spawn(command, args, { cwd: work, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: {
@@ -105,6 +105,7 @@ try {
   await prompt("/gate-deny");
   await until(() => stderr.includes("GATE_CANCEL_EVENT denied"), "false gate decision");
   const result = await settled(cancelled.id);
+  assert.equal(result.status, "aborted", "Gate denial must cancel the original request");
   healthy = true;
   await pause(2500);
   assert.equal(posts.length, parkedPosts, "Recovery must not revive the cancelled request");

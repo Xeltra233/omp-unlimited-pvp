@@ -32,6 +32,9 @@ export default function gateCancelHost(pi: ExtensionAPI): void {
       say("denied");
     },
   });
-  pi.on("session_start", () => { say("ready"); });
+  pi.on("session_start", async () => {
+    await pi.setActiveTools([]);
+    say("ready");
+  });
   pi.on("session_shutdown", () => { gate?.resolve(false); });
 }

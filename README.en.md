@@ -4,9 +4,13 @@ Unlimited automatic retry plugin specifically crafted for **oh-my-pi (OMP)** wit
 
 Enter `/pvp` to raise the native retry budget, disable base backoff and model fallback chains, and retry in place until success or user cancellation. When OMP's native recovery settles a failure first, the plugin takes over instead of leaving the provider error in the chat. See the implementation limits below.
 
-## Compatibility (v0.3.2)
+## Compatibility (v0.3.3)
 
-Individually verified **29 releases**: **18.1.14–18.1.22, 18.2.0–18.2.11, 18.3.0–18.3.5, 18.4.0–18.4.1**. 18.1.14 is the version pinned by the original lockfile and the verified compatibility floor from that batch; earlier and future versions are not verified. That 29-version result comes from a prior standalone compatibility pass, not a re-run of every version in this round; the current watchdog-gate changes do not automatically inherit it.
+Development dependencies are pinned to **OMP 19.3.0**, verified with **Bun 1.4.5** (OMP 19.3.0 requires Bun ≥1.4.4). v0.3.3 preserves the `queuedOnly` option when wrapping `agent.continue(signal, options)`: an empty queue does not trigger an extra model request, while ordinary continuation still works. The declared host range retains `>=18.1.14 <19.0.0` and adds only `19.3.0`; other 19.x versions are not treated as verified.
+
+This 19.3.0 pass covered typechecking and 50 tests across the three affected test files, including native Agent queue regressions with PVP off, gate allowance, and gate denial. The real SDK with a synthetic stream verified success after six failures, counted-mode settings restoration, abort, no duplicate user prompts, and zero ordinary-503 base backoff. Both request-side and native-continuation cancellation regressions passed on the real bundled CLI: the original ticket was `aborted`, the next completed through one POST 200, and processes and ports were released. No real provider was contacted; TUI appearance and non-Fetch transports were not verified.
+
+A historical batch individually verified **29 releases in 18.x**: **18.1.14–18.1.22, 18.2.0–18.2.11, 18.3.0–18.3.5, 18.4.0–18.4.1**. 18.1.14 was the original lockfile version and that batch's verified floor. These older versions were not rerun in this pass, so historical evidence does not automatically cover the current changes. Runtime records below that do not explicitly name v0.3.3 remain evidence from earlier batches.
 
 - Settings overrides adapt to the live session settings object via two channels: the legacy dotted-path `override`/`clearOverride` API, or the session's own `session.settings` instance using `writeValue`/`clearOverrideValue` with the SDK's genuine `retry.*` handles (`cfgRetry*`). No module-level singleton or synthetic handles are used, and no separate `config/registry` copy is looked up inside the plugin loader. A failed override only warns: the plugin still enables, because the continuation backstop does not depend on it. Deferred imports can no longer reinstall hooks after teardown.
 
@@ -146,6 +150,8 @@ bun run build
 ```
 
 The cancellation regression starts the real bundled CLI from the project dependency against temporary loopback HTTP/SSE endpoints. Set `OMP_EXECUTABLE` to use the installed OMP executable instead. It checks terminal results, session settlement, no revival after recovery, a successful new prompt, and process/port cleanup; it never contacts a real provider.
+
+OMP 19.3.0 rejects `--no-tools` together with explicit `-e` extensions. The cancellation fixture instead loads its extension and calls `pi.setActiveTools([])`, still offering no tools to the model. The SDK smoke uses an in-memory fixture credential and disables cache warming; no real API key is required.
 
 ---
 

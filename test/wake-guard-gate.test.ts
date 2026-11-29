@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import type { Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import pvpExtension from "../src/index.js";
@@ -423,4 +425,57 @@ describe("OMP index wiring for the wake guard", () => {
     expect(harness.sentCustomMessages).toHaveLength(0);
     expect(harness.emit).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("OMP queued-only continuation compatibility", () => {
+  for (const decision of ["off", "allow", "deny"] as const) {
+    it(`does not request a model after the queue empties (${decision})`, async () => {
+      const streamFn = mock((model: Model) => {
+        const stream = new AssistantMessageEventStream();
+        stream.push({
+          type: "done", reason: "stop", message: {
+            role: "assistant", content: [{ type: "text", text: "continued" }],
+            api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            timestamp: Date.now(),
+          },
+        });
+        stream.end();
+        return stream;
+      });
+      const agent = new Agent({ initialState: { model: MODEL, messages: [
+        { role: "user", content: "pending request", timestamp: Date.now() },
+      ] }, streamFn });
+      // Only session capture is a fixture; continuation and queue ownership are native.
+      class SessionFixture {
+        agent = agent;
+        async prompt() {}
+        async abort() { agent.abort(); }
+      }
+      const controller = install({ sdk: { AgentSession: SessionFixture }, emitRetryGate: request => {
+        request.wait = Promise.resolve(decision === "allow");
+      } });
+      if (decision !== "off") {
+        controller.enable("persistent");
+        controller.noteFailedEnvelope({}, "HTTP 503", 503, "application/json");
+      }
+      const session = new SessionFixture();
+      await session.prompt();
+      try {
+        await agent.continue(undefined, { queuedOnly: true });
+        expect(streamFn).toHaveBeenCalledTimes(0);
+        expect(agent.state.messages.map(message => message.role)).toEqual(["user"]);
+        expect(agent.state.isStreaming).toBe(false);
+
+        controller.clearFailedEnvelope();
+        await agent.continue();
+        expect(streamFn).toHaveBeenCalledTimes(1);
+        expect(agent.state.messages.at(-1)?.content).toEqual([{ type: "text", text: "continued" }]);
+      } finally {
+        agent.abort();
+        await agent.waitForIdle();
+      }
+    });
+  }
 });
