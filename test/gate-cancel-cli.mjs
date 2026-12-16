@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = dirname(here);
-const nativeOnly = process.argv.includes("--native-only");
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const posts = [];
 let healthy = false;
+let retryClosed = false;
 const server = createServer(async (req, res) => {
   if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
     res.writeHead(404); res.end(); return;
@@ -23,8 +23,14 @@ const server = createServer(async (req, res) => {
   const status = healthy ? 200 : 503;
   const users = body.messages.filter(m => m.role === "user").flatMap(m => typeof m.content === "string"
     ? [m.content] : m.content.filter(block => block.type === "text").map(block => block.text));
-  posts.push({ status, model: body.model,
-    users: users.filter(text => text === "CANCELLED_NATIVE_TURN" || text === "NEW_TURN_AFTER_DENIAL") });
+  posts.push({ status: !healthy && posts.length === 1 ? "pending" : status, model: body.model,
+    users: users.filter(text => text === "CANCELLED_NATIVE_TURN" || text === "NEW_TURN_AFTER_CANCEL") });
+  // Keep the retried request in flight until the CLI aborts it. Otherwise the
+  // transport can exhaust its 503 budget before the RPC command arrives.
+  if (!healthy && posts.length === 2) {
+    res.once("close", () => { retryClosed = !res.writableEnded; });
+    return;
+  }
   res.writeHead(status, { "content-type": healthy ? "text/event-stream" : "text/html", "retry-after": "0" });
   res.end(healthy
     ? `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "main",
@@ -37,7 +43,8 @@ const work = await mkdtemp(join(tmpdir(), "pvp-gate-cancel-"));
 const agentDir = join(work, "agent");
 await mkdir(agentDir);
 await writeFile(join(agentDir, "config.yml"), JSON.stringify({
-  modelRoles: { default: "gate-cancel-fixture/main" }, retry: { enabled: false },
+  modelRoles: { default: "gate-cancel-fixture/main" },
+  retry: { enabled: true, maxRetries: 1, baseDelayMs: 1000, maxDelayMs: 1000 },
 }));
 const command = process.env.OMP_EXECUTABLE ?? process.execPath;
 const args = [
@@ -47,16 +54,15 @@ const args = [
 ];
 const child = spawn(command, args, { cwd: work, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: {
   ...process.env, PI_CODING_AGENT_DIR: agentDir, PVP_GATE_CANCEL_URL: `http://127.0.0.1:${port}/v1`,
-  PVP_GATE_CANCEL_NATIVE_ONLY: nativeOnly ? "1" : "0",
   PI_OFFLINE: "1", HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", NO_PROXY: "127.0.0.1,localhost",
 } });
-let stdout = "", stderr = "", partial = "", spawnError;
+let stderr = "", partial = "", spawnError;
 const frames = [];
 child.stdout.on("data", chunk => {
-  const text = String(chunk); stdout += text; partial += text;
+  partial += String(chunk);
   const lines = partial.split("\n"); partial = lines.pop();
   for (const line of lines) {
-    try { frames.push(JSON.parse(line)); } catch { /* Non-protocol diagnostics remain in captured stdout. */ }
+    if (line.trimStart().startsWith("{")) frames.push(JSON.parse(line));
   }
 });
 child.stderr.on("data", chunk => { stderr += String(chunk); });
@@ -91,37 +97,38 @@ async function settled(id) {
   assert.equal((await rpc("get_state")).reply.data.isStreaming, false, "Native session must become idle");
   return result;
 }
-const evidence = process.env.PVP_GATE_CANCEL_EVIDENCE
-  ? `${process.env.PVP_GATE_CANCEL_EVIDENCE}${nativeOnly ? "-native" : ""}`
-  : undefined;
 let failure;
 try {
   await until(() => stderr.includes("GATE_CANCEL_EVENT ready"), "real host ready");
   console.log(`READY command=${command} pid=${child.pid} port=${port}`);
   await prompt("/pvp on");
   const cancelled = await prompt("CANCELLED_NATIVE_TURN");
-  await until(() => stderr.includes("GATE_CANCEL_EVENT parked"), "parked protocol gate");
-  const parkedPosts = posts.length;
-  await prompt("/gate-deny");
-  await until(() => stderr.includes("GATE_CANCEL_EVENT denied"), "false gate decision");
+  await until(() => posts.length >= 2, "native provider retry after HTTP 503");
+  assert.ok(stderr.includes("GATE_CANCEL_EVENT limit=999999"), "PVP must raise the actual CLI session limit");
+  await rpc("abort");
   const result = await settled(cancelled.id);
-  assert.equal(result.status, "aborted", "Gate denial must cancel the original request");
+  assert.equal(result.status, "aborted", "Native abort must cancel the original request");
+  await until(() => retryClosed, "cancelled HTTP request to close");
+  const parkedPosts = posts.length;
   healthy = true;
   await pause(2500);
   assert.equal(posts.length, parkedPosts, "Recovery must not revive the cancelled request");
-  const fresh = await prompt("NEW_TURN_AFTER_DENIAL");
+  await prompt("/pvp off");
+  const fresh = await prompt("NEW_TURN_AFTER_CANCEL");
   const freshResult = await settled(fresh.id);
   assert.equal(freshResult.status, "completed", "Cancellation must not abort a later prompt");
   assert.equal(posts.length, parkedPosts + 1, "Only the fresh request may reach the recovered API");
   assert.equal(posts.at(-1).status, 200);
-  assert.equal(posts.at(-1).users.filter(text => text === "NEW_TURN_AFTER_DENIAL").length, 1, "Fresh user prompt must not be duplicated");
+  assert.ok(stderr.includes("GATE_CANCEL_EVENT limit=1\n"), "PVP must restore the CLI session limit");
+  assert.equal(posts.at(-1).users.filter(text => text === "NEW_TURN_AFTER_CANCEL").length, 1, "Fresh user prompt must not be duplicated");
   assert.ok(frames.some(frame => frame.type === "message_end" && frame.message?.role === "assistant"
     && frame.message.content?.some(block => block.type === "text" && block.text.includes("FRESH_TURN_OK"))), "Fresh request must produce a real fixture response");
-  console.log(JSON.stringify({ result: "PASS", mode: nativeOnly ? "native" : "request", cancelled: result, fresh: freshResult, posts }));
+  console.log(JSON.stringify({ result: "PASS", cancelled: result.status, fresh: freshResult.status, posts }));
 } catch (error) {
   failure = error;
   console.error(JSON.stringify({ result: "FAIL", error: error.message, posts,
-    promptResults: frames.filter(frame => frame.type === "prompt_result") }));
+    limits: stderr.match(/GATE_CANCEL_EVENT limit=\w+/g),
+    promptResults: frames.filter(frame => frame.type === "prompt_result").map(({ id, status }) => ({ id, status })) }));
 } finally {
   child.stdin.end();
   await Promise.race([closed, pause(3000)]);
@@ -136,10 +143,6 @@ try {
     socket.once("error", () => resolve(true));
   });
   console.log(JSON.stringify({ cleanup: true, pid: child.pid, exitCode: child.exitCode, signal: child.signalCode, pidGone, port, portRefused }));
-  if (evidence) {
-    await writeFile(`${evidence}.stdout.log`, stdout);
-    await writeFile(`${evidence}.stderr.log`, stderr);
-  }
   await rm(work, { recursive: true, force: true });
   assert.equal(pidGone, true, "Fixture CLI must exit");
   assert.equal(portRefused, true, "Fixture HTTP listener must close");
