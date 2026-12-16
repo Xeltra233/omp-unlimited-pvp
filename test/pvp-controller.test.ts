@@ -108,6 +108,8 @@ describe("PvpController State & Commands", () => {
       { value: "off", label: "off" },
       { value: "fallback on", label: "fallback on" },
       { value: "fallback off", label: "fallback off" },
+      { value: "retry native", label: "retry native" },
+      { value: "retry fast", label: "retry fast" },
     ]);
     expect(getPvpArgumentCompletions("o")).toEqual([
       { value: "on", label: "on" },
@@ -126,6 +128,10 @@ describe("PvpController State & Commands", () => {
     expect(getPvpArgumentCompletions("fallback o")).toEqual([
       { value: "fallback on", label: "fallback on" },
       { value: "fallback off", label: "fallback off" },
+    ]);
+    expect(getPvpArgumentCompletions("retry")).toEqual([
+      { value: "retry native", label: "retry native" },
+      { value: "retry fast", label: "retry fast" },
     ]);
     expect(getPvpArgumentCompletions("invalid")).toBeNull();
   });
@@ -165,6 +171,53 @@ describe("PvpController State & Commands", () => {
     expect(settings.overrides).toEqual({});
   });
 
+  it("toggles retry pacing through /pvp retry native|fast", () => {
+    const settings = createMockSettings();
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+    expect(controller.currentRetryMode).toBe("fast");
+
+    controller.handleCommand("retry native", { ui });
+    expect(controller.currentRetryMode).toBe("native");
+    expect(settings.overrides).toEqual({});
+    expect(ui.notifications.at(-1)?.msg).toContain("原生退避");
+
+    controller.handleCommand("on", { ui });
+    expect(settings.overrides["retry.enabled"]).toBe(true);
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+    expect(settings.overrides["retry.baseDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.maxDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.modelFallback"]).toBe(false);
+    expect(settings.overrides["retry.fallbackChains"]).toEqual({});
+    expect(ui.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退 · 原生退避");
+
+    controller.handleCommand("retry fast", { ui });
+    expect(controller.currentRetryMode).toBe("fast");
+    expect(settings.overrides["retry.baseDelayMs"]).toBe(0);
+    expect(settings.overrides["retry.maxDelayMs"]).toBe(0);
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+    expect(ui.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
+
+    controller.handleCommand("retry native", { ui });
+    expect(settings.overrides["retry.baseDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.maxDelayMs"]).toBeUndefined();
+    expect(ui.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退 · 原生退避");
+
+    controller.handleCommand("fallback off", { ui });
+    expect(controller.currentRetryMode).toBe("native");
+    expect(settings.overrides["retry.modelFallback"]).toBeUndefined();
+    expect(settings.overrides["retry.baseDelayMs"]).toBeUndefined();
+    expect(ui.statuses[PVP_STATUS_KEY]).toBe("pvp on · 放行回退 · 原生退避");
+
+    controller.handleCommand("fallback on", { ui });
+    expect(ui.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退 · 原生退避");
+
+    controller.handleCommand("retry", { ui });
+    expect(ui.notifications.at(-1)?.msg).toContain("原生退避");
+
+    controller.handleCommand("off", { ui });
+    expect(settings.overrides).toEqual({});
+  });
   it("applies a fallback-off preference when PVP is enabled later", () => {
     const settings = createMockSettings();
     const controller = new PvpController(settings);
@@ -195,6 +248,28 @@ describe("PvpController State & Commands", () => {
     expect(settings.overrides["retry.modelFallback"]).toBe(false);
     expect(settings.overrides["retry.fallbackChains"]).toEqual({});
   });
+
+  it("leaves native retry backoff untouched in native retry mode", () => {
+    const settings = createMockSettings();
+    const guard = new SettingsGuard(settings);
+
+    expect(guard.applyOverrides({ retryMode: "native" })).toBe(true);
+    expect(settings.overrides["retry.enabled"]).toBe(true);
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+    expect(settings.overrides["retry.baseDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.maxDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.modelFallback"]).toBe(false);
+
+    expect(guard.applyOverrides({ retryMode: "fast" })).toBe(true);
+    expect(settings.overrides["retry.baseDelayMs"]).toBe(0);
+    expect(settings.overrides["retry.maxDelayMs"]).toBe(0);
+
+    expect(guard.applyOverrides({ retryMode: "native" })).toBe(true);
+    expect(settings.overrides["retry.baseDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.maxDelayMs"]).toBeUndefined();
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+  });
+
   it("routes the PVP hook status into the native status line while enabled", () => {
     const settings = createMockSettings();
     const controller = new PvpController(settings);
@@ -535,6 +610,7 @@ describe("formatPvpStatus", () => {
     expect(res).toContain("[dim](第 2 次重试)[/dim]");
     expect(res).toContain("[dim]· 拦截回退[/dim]");
     expect(formatPvpStatus("persistent", 0, mockTheme, undefined, 0, false)).toContain("[dim]· 放行回退[/dim]");
+    expect(formatPvpStatus("persistent", 0, mockTheme, undefined, 0, true, "native")).toContain("[dim]· 原生退避[/dim]");
   });
 });
 

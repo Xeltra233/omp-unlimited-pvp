@@ -70,7 +70,12 @@ export default function pvpExtension(pi: ExtensionAPI): void {
       if (sessionSettings !== undefined && sessionSettings !== boundSettingsScope) {
         boundSettingsScope = sessionSettings;
         guard.prepare(sessionSettings);
-        if (controller.enabled) guard.applyOverrides({ interceptFallback: controller.interceptsNativeFallback });
+        if (controller.enabled) {
+          guard.applyOverrides({
+            interceptFallback: controller.interceptsNativeFallback,
+            retryMode: controller.currentRetryMode,
+          });
+        }
       }
       // A model switch must invalidate a parked gate: the wait belonged to the
       // old endpoint, and its late resume must never restart the new model's run.
@@ -91,7 +96,7 @@ export default function pvpExtension(pi: ExtensionAPI): void {
   let settledError: string | undefined = undefined;
 
   pi.registerCommand("pvp", {
-    description: "Enable resident retry mode (/pvp, /pvp on) or auto-off after n successes (/pvp <n>); disable with /pvp off",
+    description: "Enable resident retry mode (/pvp, /pvp on) or auto-off after n successes (/pvp <n>); /pvp retry native|fast; /pvp fallback on|off; disable with /pvp off",
     getArgumentCompletions: getPvpArgumentCompletions,
     handler: async (args, ctx) => {
       const command = args.trim().toLowerCase();
@@ -108,7 +113,10 @@ export default function pvpExtension(pi: ExtensionAPI): void {
         // onSession apply the overrides then. Only a bound-but-failed write is
         // a real problem worth surfacing.
         if (guard.hasScope) {
-          const overridesActive = guard.applyOverrides({ interceptFallback: controller.interceptsNativeFallback });
+          const overridesActive = guard.applyOverrides({
+            interceptFallback: controller.interceptsNativeFallback,
+            retryMode: controller.currentRetryMode,
+          });
           if (!overridesActive) {
             const overrideFailure = guard.prepareError ?? guard.overrideError ?? "设置覆盖被拒绝";
             ctx.ui.notify(`PVP: OMP 重试参数不可覆写（${overrideFailure}），续跑由插件兜底。`, "warning");

@@ -17,13 +17,21 @@ export interface SettingsLike {
   clearOverrideNotifying?(path: string): void;
 }
 
-/** Retry knobs PVP pins for immediate in-place retries. */
-const RETRY_OVERRIDES: Array<[string, unknown]> = [
+/** Retry core knobs PVP pins in every retry mode. */
+const RETRY_CORE_OVERRIDES: Array<[string, unknown]> = [
   ["retry.enabled", true],
   ["retry.maxRetries", 999999],
+];
+
+/** Zero-delay knobs applied only in fast retry mode; native mode leaves OMP's backoff untouched. */
+const RETRY_FAST_OVERRIDES: Array<[string, unknown]> = [
   ["retry.baseDelayMs", 0],
   ["retry.maxDelayMs", 0],
 ];
+
+const RETRY_OVERRIDES: Array<[string, unknown]> = [...RETRY_CORE_OVERRIDES, ...RETRY_FAST_OVERRIDES];
+
+export type PvpRetryMode = "fast" | "native";
 
 /** Native model-fallback knobs; only pinned while interception is enabled. */
 const FALLBACK_OVERRIDES: Array<[string, unknown]> = [
@@ -33,7 +41,6 @@ const FALLBACK_OVERRIDES: Array<[string, unknown]> = [
 
 const ALL_OVERRIDES: Array<[string, unknown]> = [...RETRY_OVERRIDES, ...FALLBACK_OVERRIDES];
 const ALL_OVERRIDE_IDS: string[] = ALL_OVERRIDES.map(([id]) => id);
-const FALLBACK_OVERRIDE_IDS: string[] = FALLBACK_OVERRIDES.map(([id]) => id);
 /**
  * Applies runtime retry overrides on the *live session's* settings instance.
  * The namespace-level settings object is a different instance in the bundled
@@ -102,20 +109,26 @@ export class SettingsGuard {
    * `interceptFallback` defaults to true (PVP locks the current model). When
    * false, only PVP's own fallback overrides are cleared and the host's native
    * fallback chains/settings stay in charge.
+   *
+   * `retryMode` defaults to "fast" (zero delay). "native" keeps PVP's unlimited
+   * retry count and fallback interception but leaves OMP's native retry backoff
+   * (`retry.baseDelayMs` / `retry.maxDelayMs`) in charge.
    */
-  applyOverrides(options: { interceptFallback?: boolean } = {}): boolean {
+  applyOverrides(options: { interceptFallback?: boolean; retryMode?: PvpRetryMode } = {}): boolean {
     const interceptFallback = options.interceptFallback !== false;
+    const retryMode = options.retryMode ?? "fast";
     const s = this.resolveSettings();
     if (!s) return false;
 
     const statusLine = this.statusLineEntries(s);
     const desired: Array<[string, unknown]> = [
-      ...(interceptFallback ? ALL_OVERRIDES : RETRY_OVERRIDES),
+      ...RETRY_CORE_OVERRIDES,
+      ...(retryMode === "fast" ? RETRY_FAST_OVERRIDES : []),
+      ...(interceptFallback ? FALLBACK_OVERRIDES : []),
       ...statusLine.map(entry => [entry.id, entry.value] as [string, unknown]),
     ];
     const desiredIds = new Set(desired.map(([id]) => id));
-    const clearIds = FALLBACK_OVERRIDE_IDS.filter(id => !desiredIds.has(id) && this.appliedIds.has(id));
-
+    const clearIds = ALL_OVERRIDE_IDS.filter(id => !desiredIds.has(id) && this.appliedIds.has(id));
     try {
       for (const id of clearIds) {
         s.clearOverride(id);

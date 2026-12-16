@@ -339,6 +339,22 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     expect(setModelMock).toHaveBeenCalledWith(originalModel);
   });
 
+  it("switches /pvp retry pacing between native backoff and fast", async () => {
+    const { api, commands } = createMockExtensionApi();
+    pvpExtension(api);
+    const ctx = createMockContext();
+    const pvpCmd = commands.get("pvp");
+
+    await pvpCmd.handler("retry native", ctx);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBeUndefined();
+    expect(ctx.notifications.at(-1)?.msg).toContain("原生退避");
+
+    await pvpCmd.handler("on", ctx);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退 · 原生退避");
+
+    await pvpCmd.handler("retry fast", ctx);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
+  });
   it("cleans up on session shutdown", async () => {
     const { api, handlers, commands } = createMockExtensionApi();
     pvpExtension(api);
@@ -542,6 +558,14 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
       expect(changes).toContain("statusLine.preset");
       expect(changes).toContain("statusLine.leftSegments");
       expect(adapter.provenance?.("retry.maxRetries")).toBe("runtime");
+      expect(adapter.provenance?.("retry.baseDelayMs")).toBe("runtime");
+      expect(adapter.provenance?.("retry.maxDelayMs")).toBe("runtime");
+      expect(guard.applyOverrides({ interceptFallback: false, retryMode: "native" })).toBe(true);
+      expect(adapter.provenance?.("retry.baseDelayMs")).not.toBe("runtime");
+      expect(adapter.provenance?.("retry.maxDelayMs")).not.toBe("runtime");
+      expect(adapter.provenance?.("retry.maxRetries")).toBe("runtime");
+      expect(guard.applyOverrides({ interceptFallback: false, retryMode: "fast" })).toBe(true);
+      expect(adapter.provenance?.("retry.baseDelayMs")).toBe("runtime");
       expect(adapter.provenance?.("retry.modelFallback")).not.toBe("runtime");
       expect(adapter.provenance?.("statusLine.preset")).toBe("runtime");
       expect(adapter.get?.("statusLine.preset")).toBe("custom");
