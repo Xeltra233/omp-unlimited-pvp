@@ -991,6 +991,312 @@ function failureEvidenceFromResponse(status: number, statusText: string, preview
   return base;
 }
 
+
+function isRetryableTransportStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function readModelIdentity(model: unknown): { api: string; provider: string; model: string } {
+  const record = (model !== null && typeof model === "object" ? model : {}) as Record<string, unknown>;
+  const api = typeof record.api === "string" ? record.api : "";
+  const provider = typeof record.provider === "string" ? record.provider : "";
+  const modelId =
+    typeof record.id === "string" ? record.id : typeof record.model === "string" ? record.model : "";
+  return { api, provider, model: modelId };
+}
+
+interface PvpTransportFailure {
+  status: number;
+  statusText: string;
+  preview?: Promise<string | undefined>;
+  networkMessage?: string;
+}
+
+function describePvpTransportFailure(cause: PvpTransportFailure, preview?: string): string {
+  if (cause.status <= 0) {
+    const detail = (cause.networkMessage ?? "").replace(/\s+/g, " ").trim();
+    return detail ? `Connection error: ${detail}` : "Connection error: request failed";
+  }
+  const base = `HTTP ${cause.status}${cause.statusText ? ` ${cause.statusText}` : ""}`;
+  const trimmed = preview?.trim() ?? "";
+  if (!trimmed) return base;
+  let detail: string | undefined;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        const errorValue = record.error;
+        const nested =
+          errorValue !== null && typeof errorValue === "object"
+            ? (errorValue as Record<string, unknown>)
+            : undefined;
+        const candidates = [
+          typeof nested?.message === "string" ? nested.message : undefined,
+          typeof errorValue === "string" ? errorValue : undefined,
+          typeof record.message === "string" ? record.message : undefined,
+          typeof record.detail === "string" ? record.detail : undefined,
+          typeof record.error_description === "string" ? record.error_description : undefined,
+        ];
+        detail = candidates.find((value): value is string => typeof value === "string" && value.trim() !== "");
+      }
+    } catch {
+      detail = undefined;
+    }
+  } else if (!trimmed.startsWith("<") && trimmed.length <= 300) {
+    detail = trimmed;
+  }
+  if (!detail) return base;
+  const singleLine = detail.replace(/\s+/g, " ").trim();
+  return singleLine ? `${base}: ${singleLine.slice(0, 500)}` : base;
+}
+
+function createPvpTransportErrorMessage(
+  model: unknown,
+  cause: PvpTransportFailure,
+  preview?: string
+): PvpAgentMessage {
+  const identity = readModelIdentity(model);
+  return {
+    role: "assistant",
+    content: [],
+    api: identity.api,
+    provider: identity.provider,
+    model: identity.model,
+    stopReason: "error",
+    errorMessage: describePvpTransportFailure(cause, preview),
+    errorStatus: cause.status > 0 ? cause.status : undefined,
+    timestamp: Date.now(),
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  } as unknown as PvpAgentMessage;
+}
+
+function createPvpTransportAbortError(): Error {
+  if (typeof DOMException === "function") {
+    return new DOMException("Provider transport aborted after fail-fast", "AbortError") as unknown as Error;
+  }
+  const error = new Error("Provider transport aborted after fail-fast");
+  error.name = "AbortError";
+  return error;
+}
+
+interface FailFastStreamOptions {
+  model: unknown;
+  hostSignal?: AbortSignal;
+  providerAbort: AbortController;
+  detachHostAbort: () => void;
+  failureSignal: AbortSignal;
+  failureCause: () => PvpTransportFailure | undefined;
+}
+
+/**
+ * Wrap a provider stream so the first retryable transport failure is handed
+ * to the host's retry loop instead of being retried inside the provider.
+ *
+ * The provider's own transport retry loops (fetchWithRetry, Anthropic client,
+ * Cursor checkpoints, ...) normally hide every failed wire attempt behind one
+ * finalized provider error. `wrappedFetch` raises the fail-fast signal on the
+ * first retryable response/network error; this wrapper then emits a synthetic
+ * assistant error event and aborts the provider's signal so its internal loop
+ * stops before sending another request. Non-stream test doubles pass through.
+ */
+function wrapFailFastStream(source: unknown, options: FailFastStreamOptions): unknown {
+  if (source === null || (typeof source !== "object" && typeof source !== "function")) return source;
+  const sourceRecord = source as {
+    [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
+    result?: () => Promise<unknown>;
+  };
+  if (typeof sourceRecord[Symbol.asyncIterator] !== "function") return source;
+
+  let origIterator: AsyncIterator<unknown> | undefined;
+  let syntheticReady: Promise<PvpAgentMessage | undefined> | undefined;
+  let syntheticDelivered = false;
+  let sourceFinished = false;
+  let cleaned = false;
+  let baseResultPromise: Promise<unknown> | undefined;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    options.detachHostAbort();
+  };
+  const getOriginator = (): AsyncIterator<unknown> => {
+    if (!origIterator) origIterator = sourceRecord[Symbol.asyncIterator]!();
+    return origIterator;
+  };
+  const ensureSynthetic = (): Promise<PvpAgentMessage | undefined> => {
+    if (!syntheticReady) {
+      syntheticReady = (async () => {
+        const cause = options.failureCause();
+        if (!cause) return undefined;
+        let preview: string | undefined;
+        if (cause.preview) {
+          try {
+            preview = await cause.preview;
+          } catch {
+            preview = undefined;
+          }
+        }
+        if (options.hostSignal?.aborted) return undefined;
+        if (!options.providerAbort.signal.aborted) {
+          options.providerAbort.abort(createPvpTransportAbortError());
+        }
+        try {
+          await origIterator?.return?.();
+        } catch {
+          // The provider may already be mid-teardown; ignore its error.
+        }
+        cleanup();
+        return createPvpTransportErrorMessage(options.model, cause, preview);
+      })();
+      syntheticReady.catch(() => undefined);
+    }
+    return syntheticReady;
+  };
+  const deliverSynthetic = async (): Promise<IteratorResult<unknown>> => {
+    const message = await ensureSynthetic();
+    if (!message) {
+      cleanup();
+      return { done: true, value: undefined };
+    }
+    syntheticDelivered = true;
+    cleanup();
+    return { done: false, value: { type: "error", reason: "error", error: message } };
+  };
+  const nextFromSource = async (): Promise<IteratorResult<unknown>> => {
+    const iterator = getOriginator();
+    const nextPromise = iterator.next();
+    nextPromise.catch(() => undefined);
+    let onAbort: (() => void) | undefined;
+    const failure = new Promise<{ kind: "failure" }>(resolve => {
+      if (options.failureSignal.aborted) {
+        resolve({ kind: "failure" });
+        return;
+      }
+      onAbort = () => resolve({ kind: "failure" });
+      options.failureSignal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const outcome = await Promise.race([
+        nextPromise.then(value => ({ kind: "source" as const, value })),
+        failure,
+      ]);
+      if (outcome.kind === "failure") return await deliverSynthetic();
+      const value = outcome.value;
+      if (value.done) {
+        sourceFinished = true;
+        cleanup();
+        return value;
+      }
+      if (options.failureSignal.aborted) return await deliverSynthetic();
+      const eventType = (value.value as { type?: unknown } | null | undefined)?.type;
+      if (eventType === "done" || eventType === "error") cleanup();
+      return value;
+    } catch (error) {
+      if (options.failureSignal.aborted) return await deliverSynthetic();
+      cleanup();
+      throw error;
+    } finally {
+      if (onAbort) options.failureSignal.removeEventListener("abort", onAbort);
+    }
+  };
+  const iterator: AsyncIterator<unknown> = {
+    async next() {
+      if (syntheticDelivered || sourceFinished) return { done: true, value: undefined };
+      if (options.failureSignal.aborted) return await deliverSynthetic();
+      return await nextFromSource();
+    },
+    async return() {
+      cleanup();
+      if (!options.providerAbort.signal.aborted) {
+        options.providerAbort.abort(createPvpTransportAbortError());
+      }
+      try {
+        await origIterator?.return?.();
+      } catch {
+        // Ignore provider teardown failures on cancellation.
+      }
+      return { done: true, value: undefined };
+    },
+    async throw(error?: unknown) {
+      cleanup();
+      if (!options.providerAbort.signal.aborted) {
+        options.providerAbort.abort(createPvpTransportAbortError());
+      }
+      try {
+        await origIterator?.return?.();
+      } catch {
+        // Ignore provider teardown failures on cancellation.
+      }
+      throw error;
+    },
+  };
+  const getBaseResult = (): Promise<unknown> | undefined => {
+    if (baseResultPromise) return baseResultPromise;
+    if (typeof sourceRecord.result !== "function") return undefined;
+    try {
+      baseResultPromise = Promise.resolve(sourceRecord.result.call(source));
+    } catch (error) {
+      baseResultPromise = Promise.reject(error);
+    }
+    baseResultPromise.catch(() => undefined);
+    return baseResultPromise;
+  };
+  const wrappedResult = (): Promise<unknown> => {
+    const base = getBaseResult();
+    if (!base) return Promise.reject(new Error("Provider stream has no result()"));
+    base.catch(() => undefined);
+    if (options.failureSignal.aborted) {
+      return ensureSynthetic().then(message => message ?? base);
+    }
+    return new Promise<unknown>((resolve, reject) => {
+      let settled = false;
+      let onAbort: (() => void) | undefined;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (onAbort) options.failureSignal.removeEventListener("abort", onAbort);
+        callback();
+      };
+      onAbort = () => {
+        void ensureSynthetic().then(
+          message => {
+            if (message) {
+              finish(() => resolve(message));
+            } else {
+              base.then(
+                value => finish(() => resolve(value)),
+                error => finish(() => reject(error))
+              );
+            }
+          },
+          error => finish(() => reject(error))
+        );
+      };
+      options.failureSignal.addEventListener("abort", onAbort, { once: true });
+      base.then(
+        value => finish(() => resolve(value)),
+        error => finish(() => reject(error))
+      );
+    });
+  };
+  return new Proxy(source as object, {
+    get(target, prop) {
+      if (prop === Symbol.asyncIterator) return () => iterator;
+      if (prop === "result") return wrappedResult;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /** Live-session surface the hook needs; only shape facts are read. */
 interface LiveAgent {
   continue?: (signal?: AbortSignal, options?: { queuedOnly?: boolean }) => Promise<void>;
@@ -1109,9 +1415,19 @@ export function installPvpRetryHook(
             let attemptContentType = "";
             let envelope: object | undefined;
             let parkedBodyRead: Promise<void> | undefined;
+            const failFastAbort = new AbortController();
+            let failFastTriggered = false;
+            let failFastCause: PvpTransportFailure | undefined;
+            const triggerFailFast = (cause: PvpTransportFailure) => {
+              if (!pvpActive || failFastTriggered || requestSignal?.aborted) return;
+              failFastTriggered = true;
+              failFastCause = cause;
+              failFastAbort.abort();
+            };
 
             const wrappedFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
               const signal = init?.signal ?? requestSignal;
+              if (failFastTriggered) throw createPvpTransportAbortError();
               if (failure !== undefined) {
                 // Wait for the bounded preview without holding the provider's
                 // Response: the SDK has already received it and may consume it
@@ -1147,6 +1463,7 @@ export function installPvpRetryHook(
                 attemptContentType = "";
                 envelope = {};
                 controller.noteFailedEnvelope(envelope, failure, attemptStatus, attemptContentType);
+                triggerFailFast({ status: 0, statusText: "", networkMessage: failure });
                 throw error;
               }
               if (!response.ok) {
@@ -1157,7 +1474,8 @@ export function installPvpRetryHook(
                 controller.noteFailedEnvelope(envelope, failure, attemptStatus, attemptContentType);
                 // Never await the returned promise here: a clone's cancel may
                 // wait for the original reader, which the native provider owns.
-                parkedBodyRead = readFailureBodyPreview(response, signal)
+                const previewRead = readFailureBodyPreview(response, signal);
+                parkedBodyRead = previewRead
                   .then(preview => {
                     if (envelope === undefined) return;
                     failure = failureEvidenceFromResponse(response.status, response.statusText, preview);
@@ -1168,25 +1486,93 @@ export function installPvpRetryHook(
                     if (envelope) controller.noteFailedEnvelope(envelope, failure, attemptStatus, attemptContentType);
                   })
                   .catch(() => undefined);
+                if (isRetryableTransportStatus(response.status)) {
+                  triggerFailFast({
+                    status: response.status,
+                    statusText: response.statusText ?? "",
+                    preview: previewRead,
+                  });
+                }
               }
               return response;
             };
 
+            const modelIdentity = readModelIdentity(model);
+            let providerAbort: AbortController | undefined;
+            let detachHostAbort = () => {};
             const nextOptions: Record<string, unknown> = { ...optionsRecord, fetch: wrappedFetch };
-            const modelApi =
-              typeof model === "object" && model !== null && "api" in model
-                ? (model as { api?: unknown }).api
-                : undefined;
-            if (pvpActive && (modelApi === "openai-completions" || modelApi === "openrouter")) {
-              // Hand the first failed HTTP attempt to OMP's own retry loop. The
-              // provider's internal transport retry (default 6 attempts) ignores
-              // PVP retry pacing and hides the failure from TurnRecovery; limiting
-              // it to one makes native backoff and fast pacing apply from attempt 1.
-              // Completions adapters honor StreamOptions.maxHttpAttempts; other
-              // APIs (Responses, Anthropic) do not read this option today.
+            if (pvpActive) {
+              // Every provider gets the host's first-failure retry path:
+              // StreamOptions flags stop built-in transport retries where the
+              // provider reads them, while wrappedFetch + wrapFailFastStream
+              // enforce the same boundary for every fetch-based provider.
               nextOptions.maxHttpAttempts = 1;
+              if (modelIdentity.api === "openai-codex-responses") {
+                nextOptions.codexSseMaxAttempts = 1;
+              }
+              const controllerAbort = new AbortController();
+              providerAbort = controllerAbort;
+              if (requestSignal) {
+                if (requestSignal.aborted) {
+                  controllerAbort.abort(requestSignal.reason);
+                } else {
+                  const onHostAbort = () => controllerAbort.abort(requestSignal.reason);
+                  requestSignal.addEventListener("abort", onHostAbort, { once: true });
+                  detachHostAbort = () => requestSignal.removeEventListener("abort", onHostAbort);
+                }
+              }
+              nextOptions.signal = controllerAbort.signal;
+              nextOptions.providerRetryWait = async (
+                _delayMs: number,
+                waitSignal?: AbortSignal
+              ): Promise<void> => {
+                if (waitSignal?.aborted) throw waitSignal.reason ?? createPvpTransportAbortError();
+                if (requestSignal?.aborted) throw requestSignal.reason ?? createPvpTransportAbortError();
+                // Any provider-internal retry wait is a failed wire attempt that
+                // must be handed to OMP's native retry loop. Trigger the same
+                // synthetic fail-fast used by wrappedFetch and interrupt the
+                // provider's own retry loop with a retryable transient error.
+                if (!failFastTriggered) {
+                  triggerFailFast({
+                    status: 503,
+                    statusText: "Service Unavailable",
+                    networkMessage: "provider transport retry deferred to PVP",
+                  });
+                }
+                throw new Error("HTTP 503 provider transport retry deferred to PVP");
+              };
             }
-            return origStreamFn.call(this, model, context, nextOptions);
+            let origStream: unknown;
+            try {
+              origStream = origStreamFn.call(this, model, context, nextOptions);
+            } catch (error) {
+              detachHostAbort();
+              throw error;
+            }
+            if (!pvpActive || !providerAbort) return origStream;
+            if (!pvpActive || !providerAbort) return origStream;
+            const failFastOptions: FailFastStreamOptions = {
+              model,
+              hostSignal: requestSignal,
+              providerAbort,
+              detachHostAbort,
+              failureSignal: failFastAbort.signal,
+              failureCause: () => failFastCause,
+            };
+            // OMP 19.x may return a Promise that resolves to the provider
+            // stream (provider in-flight slots/auth setup). Wrap the resolved
+            // stream too, otherwise fail-fast has no stream to synthesize on.
+            const maybePromise = origStream as { then?: unknown } | null | undefined;
+            if (maybePromise && typeof maybePromise.then === "function") {
+              return Promise.resolve(origStream).then(
+                (resolved) => wrapFailFastStream(resolved, failFastOptions),
+                (error) => {
+                  detachHostAbort();
+                  throw error;
+                }
+              );
+            }
+            return wrapFailFastStream(origStream, failFastOptions);
           };
           agent.__pvpStreamWrapped = true;
           cleanups.push(() => {

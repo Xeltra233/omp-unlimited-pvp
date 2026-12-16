@@ -60,9 +60,15 @@ function createMockSettings(): SettingsLike & { overrides: Record<string, unknow
   };
 }
 
-function installWrappedAgent(controller: PvpController): {
+function installWrappedAgent(
+  controller: PvpController,
+  createStream?: (options?: Record<string, unknown>) => unknown
+): {
   agent: { streamFn: (model: unknown, context: unknown, options?: Record<string, unknown>) => unknown };
-  callStream: (model: unknown, fetchImpl: typeof fetch) => { options?: Record<string, unknown> };
+  callStream: (
+    model: unknown,
+    fetchImpl: typeof fetch
+  ) => { options?: Record<string, unknown>; stream?: unknown };
   cleanup: () => void;
 } {
   const proto: Record<string, unknown> = {
@@ -78,7 +84,7 @@ function installWrappedAgent(controller: PvpController): {
     continue: async () => {},
     streamFn: (_model: unknown, _context: unknown, options?: Record<string, unknown>) => {
       capturedOptions = options;
-      return "stream-result";
+      return createStream ? createStream(options) : "stream-result";
     },
   };
   proto.prompt.call({ agent, abort: async () => {} }, "hello");
@@ -86,8 +92,8 @@ function installWrappedAgent(controller: PvpController): {
     agent,
     callStream: (model: unknown, fetchImpl: typeof fetch) => {
       capturedOptions = undefined;
-      agent.streamFn(model, { messages: [] }, { fetch: fetchImpl });
-      return { options: capturedOptions };
+      const stream = agent.streamFn(model, { messages: [] }, { fetch: fetchImpl });
+      return { options: capturedOptions, stream };
     },
     cleanup,
   };
@@ -762,10 +768,39 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
           status: 503,
           headers: { "content-type": "application/json" },
         })) as typeof fetch);
-      expect(responses.options?.maxHttpAttempts).toBeUndefined();
+      expect(responses.options?.maxHttpAttempts).toBe(1);
       const responsesFetch = responses.options?.fetch as typeof fetch;
       const responsesFailed = await responsesFetch("http://fixture.test/v1/responses", {});
       expect(responsesFailed.status).toBe(503);
+
+      const providerApis = [
+        "openai-completions",
+        "openrouter",
+        "openai-responses",
+        "azure-openai-responses",
+        "openai-codex-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-vertex",
+        "google-interactions",
+        "ollama-chat",
+        "bedrock-converse-stream",
+        "kiro-api",
+        "cursor-agent",
+        "devin-agent",
+        "antigravity-acp",
+        "factory-droid-agent",
+        "gitlab-duo",
+        "gitlab-duo-agent",
+        "apple-foundation-models",
+      ];
+      for (const api of providerApis) {
+        const call = harness.callStream({ api, provider: "fixture", id: "fixture-model" }, (async () =>
+          new Response("{}", { status: 500 })) as typeof fetch);
+        expect(call.options?.maxHttpAttempts).toBe(1);
+        expect(typeof call.options?.providerRetryWait).toBe("function");
+        expect(call.options?.codexSseMaxAttempts).toBe(api === "openai-codex-responses" ? 1 : undefined);
+      }
 
       const successful = harness.callStream({ api: "openai-completions" }, (async () =>
         new Response("{}", { status: 200 })) as typeof fetch);
@@ -777,6 +812,225 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
     }
   });
 
+  function createHangingProviderStream(): {
+    stream: AsyncIterable<unknown> & { result: () => Promise<unknown>; returnCalls: number };
+    returnCalls: () => number;
+  } {
+    let returnCalls = 0;
+    const iterator: AsyncIterator<unknown> = {
+      next() {
+        return new Promise(() => {});
+      },
+      async return() {
+        returnCalls++;
+        return { done: true, value: undefined };
+      },
+    };
+    return {
+      stream: {
+        [Symbol.asyncIterator]: () => iterator,
+        result: () => new Promise(() => {}),
+        get returnCalls() {
+          return returnCalls;
+        },
+      },
+      returnCalls: () => returnCalls,
+    };
+  }
+
+  function createProviderErrorStream(message: PvpAgentMessage): {
+    stream: AsyncIterable<unknown> & { result: () => Promise<unknown> };
+  } {
+    let emitted = false;
+    const iterator: AsyncIterator<unknown> = {
+      async next() {
+        if (!emitted) {
+          emitted = true;
+          return { done: false, value: { type: "error", reason: "error", error: message } };
+        }
+        return { done: true, value: undefined };
+      },
+    };
+    return {
+      stream: {
+        [Symbol.asyncIterator]: () => iterator,
+        result: async () => message,
+      },
+    };
+  }
+
+  it("emits a synthetic transient error on the first failed HTTP response for non-completions providers", async () => {
+    const controller = new PvpController();
+    controller.enable("persistent", createMockUi());
+    const hanging = createHangingProviderStream();
+    const harness = installWrappedAgent(controller, () => hanging.stream);
+    try {
+      const call = harness.callStream(
+        { api: "anthropic-messages", provider: "fixture", id: "claude-fixture" },
+        (async () =>
+          new Response('{"error":{"message":"overloaded"}}', {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          })) as typeof fetch
+      );
+      expect(call.options?.maxHttpAttempts).toBe(1);
+      const providerSignal = call.options?.signal as AbortSignal;
+      expect(providerSignal).toBeInstanceOf(AbortSignal);
+      expect(providerSignal.aborted).toBe(false);
+      const stream = call.stream as AsyncIterable<any> & { result: () => Promise<any> };
+      const iterator = stream[Symbol.asyncIterator]();
+      const nextEvent = iterator.next();
+      const fetchImpl = call.options?.fetch as typeof fetch;
+      const failed = await fetchImpl("http://fixture.test/v1/messages", {});
+      expect(failed.status).toBe(503);
+      expect(controller.pendingFailureEnvelope?.status).toBe(503);
+      const event = await nextEvent;
+      expect(event.done).toBe(false);
+      expect(event.value.type).toBe("error");
+      expect(event.value.error.stopReason).toBe("error");
+      expect(event.value.error.errorStatus).toBe(503);
+      expect(event.value.error.errorMessage).toContain("HTTP 503");
+      expect(event.value.error.errorMessage).toContain("overloaded");
+      expect(event.value.error.api).toBe("anthropic-messages");
+      expect(event.value.error.provider).toBe("fixture");
+      expect(event.value.error.model).toBe("claude-fixture");
+      expect(providerSignal.aborted).toBe(true);
+      expect(hanging.returnCalls()).toBeGreaterThan(0);
+      const message = await stream.result();
+      expect(message.errorStatus).toBe(503);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("wraps a provider stream that resolves through a Promise", async () => {
+    const controller = new PvpController();
+    controller.enable("persistent", createMockUi());
+    const hanging = createHangingProviderStream();
+    const harness = installWrappedAgent(controller, () => Promise.resolve(hanging.stream));
+    try {
+      const call = harness.callStream(
+        { api: "anthropic-messages", provider: "fixture", id: "claude-fixture" },
+        (async () =>
+          new Response('{"error":{"message":"overloaded"}}', {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          })) as typeof fetch
+      );
+      const stream = (await call.stream) as AsyncIterable<any> & { result: () => Promise<any> };
+      const iterator = stream[Symbol.asyncIterator]();
+      const nextEvent = iterator.next();
+      const failed = await (call.options?.fetch as typeof fetch)("http://fixture.test/v1/messages", {});
+      expect(failed.status).toBe(503);
+      const event = await nextEvent;
+      expect(event.value.type).toBe("error");
+      expect(event.value.error.errorStatus).toBe(503);
+      expect(event.value.error.errorMessage).toContain("overloaded");
+      expect((call.options?.signal as AbortSignal).aborted).toBe(true);
+      expect(await stream.result()).toMatchObject({ errorStatus: 503, stopReason: "error" });
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("turns a first-attempt network error into a synthetic retryable provider error", async () => {
+    const controller = new PvpController();
+    controller.enable("persistent", createMockUi());
+    const hanging = createHangingProviderStream();
+    const harness = installWrappedAgent(controller, () => hanging.stream);
+    try {
+      const call = harness.callStream({ api: "openai-responses", provider: "fixture", id: "m" }, (async () => {
+        throw new Error("fetch failed");
+      }) as typeof fetch);
+      const fetchImpl = call.options?.fetch as typeof fetch;
+      await expect(fetchImpl("http://fixture.test/v1/responses", {})).rejects.toThrow("fetch failed");
+
+      const stream = call.stream as AsyncIterable<any> & { result: () => Promise<any> };
+      const event = await stream[Symbol.asyncIterator]().next();
+      expect(event.value.type).toBe("error");
+      expect(event.value.error.errorStatus).toBeUndefined();
+      expect(event.value.error.errorMessage).toBe("Connection error: fetch failed");
+      expect((call.options?.signal as AbortSignal).aborted).toBe(true);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("does not fail-fast on non-retryable HTTP failures", async () => {
+    const controller = new PvpController();
+    controller.enable("persistent", createMockUi());
+    const original = {
+      role: "assistant",
+      content: [],
+      api: "openai-completions",
+      provider: "fixture",
+      model: "m",
+      stopReason: "error",
+      errorMessage: "invalid key",
+      errorStatus: 401,
+      timestamp: 0,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    } as unknown as PvpAgentMessage;
+    const streamed = createProviderErrorStream(original);
+    const harness = installWrappedAgent(controller, () => streamed.stream);
+    try {
+      const call = harness.callStream(
+        { api: "openai-completions", provider: "fixture", id: "m" },
+        (async () =>
+          new Response('{"error":"bad key"}', {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          })) as typeof fetch
+      );
+      const failed = await (call.options?.fetch as typeof fetch)("http://fixture.test/v1/chat", {});
+      expect(failed.status).toBe(401);
+      const stream = call.stream as AsyncIterable<any> & { result: () => Promise<any> };
+      const event = await stream[Symbol.asyncIterator]().next();
+      expect(event.value.type).toBe("error");
+      expect(event.value.error).toBe(original);
+      expect(await stream.result()).toBe(original);
+      expect((call.options?.signal as AbortSignal).aborted).toBe(false);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("removes hidden provider retry waits and stops Cursor's checkpoint retry loop", async () => {
+    const controller = new PvpController();
+    controller.enable("persistent", createMockUi());
+    const harness = installWrappedAgent(controller);
+    try {
+      const fetchImpl = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+      const call = harness.callStream({ api: "openai-completions", provider: "fixture", id: "m" }, fetchImpl);
+      const wait = call.options?.providerRetryWait as (
+        delayMs: number,
+        signal?: AbortSignal
+      ) => Promise<void>;
+      expect(typeof wait).toBe("function");
+      const started = Date.now();
+      await expect(wait(5000)).rejects.toThrow("HTTP 503 provider transport retry deferred to PVP");
+      expect(Date.now() - started).toBeLessThan(200);
+
+      const aborted = new AbortController();
+      aborted.abort(new Error("cancelled"));
+      await expect(wait(5000, aborted.signal)).rejects.toThrow("cancelled");
+
+      const cursor = harness.callStream({ api: "cursor-agent", provider: "cursor", id: "m" }, fetchImpl);
+      const cursorWait = cursor.options?.providerRetryWait as (delayMs: number) => Promise<void>;
+      await expect(cursorWait(500)).rejects.toThrow("HTTP 503 provider transport retry deferred to PVP");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+
   it("leaves provider transport retry policy untouched while PVP is off", async () => {
     const controller = new PvpController();
     const harness = installWrappedAgent(controller);
@@ -784,6 +1038,8 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
       const { options } = harness.callStream({ api: "openai-completions" }, (async () =>
         new Response("unavailable", { status: 503 })) as typeof fetch);
       expect(options?.maxHttpAttempts).toBeUndefined();
+      expect(options?.providerRetryWait).toBeUndefined();
+      expect(options?.signal).toBeUndefined();
       const fetchImpl = options?.fetch as typeof fetch;
       const response = await fetchImpl("http://fixture.test/v1/chat", {});
       expect(response.status).toBe(503);
@@ -791,5 +1047,4 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
       harness.cleanup();
     }
   });
-
 });
