@@ -1,11 +1,20 @@
-import { adaptSettings } from "./settings-compat.js";
-
+import { adaptSettings, availableSettingIds } from "./settings-compat.js";
+import { buildStatusLineOverrides, type StatusLinePlanEntry } from "./status-line-settings.js";
 export interface SettingsLike {
   override<P extends string>(path: P, value: unknown): void;
   clearOverride(path: string): void;
   get?(path: string): unknown;
   /** Where the effective value comes from: the SDK reports a taken runtime override as `runtime`. */
   provenance?(path: string): string | undefined;
+  /**
+   * Optional host-notifying writes used for status-line settings: a host
+   * listener registered on its own status-line handles must fire after the
+   * runtime override changes, or the interactive status line keeps its stale
+   * settings snapshot. Adapters without host-slot detection fall back to the
+   * plain override/clear methods above.
+   */
+  overrideNotifying?(path: string, value: unknown): void;
+  clearOverrideNotifying?(path: string): void;
 }
 
 /** Retry knobs PVP pins for immediate in-place retries. */
@@ -36,6 +45,9 @@ export class SettingsGuard {
   private overridesApplied: boolean = false;
   /** Override ids this guard itself wrote, so pre-existing runtime overrides stay untouched. */
   private appliedIds = new Set<string>();
+  private statusLinePlan?: StatusLinePlanEntry[];
+  private statusLinePrepared = false;
+  private statusLineApplied = new Set<string>();
   constructor(customSettings?: SettingsLike) {
     this.customSettings = customSettings;
   }
@@ -73,6 +85,13 @@ export class SettingsGuard {
     }
     return this.customSettings;
   }
+  private statusLineEntries(s: SettingsLike): StatusLinePlanEntry[] {
+    if (!this.statusLinePrepared) {
+      this.statusLinePlan = buildStatusLineOverrides(s, availableSettingIds()) ?? [];
+      this.statusLinePrepared = true;
+    }
+    return this.statusLinePlan ?? [];
+  }
 
   /**
    * Write the retry overrides, then prove each one landed by reading the
@@ -89,7 +108,11 @@ export class SettingsGuard {
     const s = this.resolveSettings();
     if (!s) return false;
 
-    const desired = interceptFallback ? ALL_OVERRIDES : RETRY_OVERRIDES;
+    const statusLine = this.statusLineEntries(s);
+    const desired: Array<[string, unknown]> = [
+      ...(interceptFallback ? ALL_OVERRIDES : RETRY_OVERRIDES),
+      ...statusLine.map(entry => [entry.id, entry.value] as [string, unknown]),
+    ];
     const desiredIds = new Set(desired.map(([id]) => id));
     const clearIds = FALLBACK_OVERRIDE_IDS.filter(id => !desiredIds.has(id) && this.appliedIds.has(id));
 
@@ -99,7 +122,13 @@ export class SettingsGuard {
         this.appliedIds.delete(id);
       }
       for (const [id, value] of desired) {
-        s.override(id, value);
+        if (id.startsWith("statusLine.")) {
+          if (s.overrideNotifying) s.overrideNotifying(id, value);
+          else s.override(id, value);
+          this.statusLineApplied.add(id);
+        } else {
+          s.override(id, value);
+        }
         this.appliedIds.add(id);
       }
     } catch (error) {
@@ -143,6 +172,20 @@ export class SettingsGuard {
     try {
       for (const id of ALL_OVERRIDE_IDS) s.clearOverride(id);
       this.appliedIds.clear();
+      for (const id of this.statusLineApplied) {
+        const entry = this.statusLinePlan?.find(item => item.id === id);
+        if (entry && entry.originalProvenance === "runtime") {
+          if (s.overrideNotifying) s.overrideNotifying(id, entry.originalValue);
+          else s.override(id, entry.originalValue);
+        } else if (s.clearOverrideNotifying) {
+          s.clearOverrideNotifying(id);
+        } else {
+          s.clearOverride(id);
+        }
+      }
+      this.statusLineApplied.clear();
+      this.statusLinePrepared = false;
+      this.statusLinePlan = undefined;
       this.overridesApplied = false;
       return true;
     } catch {

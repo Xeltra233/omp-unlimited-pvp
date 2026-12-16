@@ -8,10 +8,33 @@ import {
   type ExtensionContext,
 } from "@oh-my-pi/pi-coding-agent";
 import pvpExtension, { PVP_STATUS_KEY, PVP_WIDGET_KEY } from "../src/index.js";
+import { adaptSettings } from "../src/settings-compat.js";
+import { SettingsGuard } from "../src/settings-guard.js";
 
+import * as hostModesSettings from "@oh-my-pi/pi-coding-agent/modes/settings";
 // Real host settings, isolated from user files; commands require an initialized host.
 await Settings.init({ inMemory: true });
 
+
+/** Populate the host Settings value cache the same way the live status line does. */
+function readHostStatusLineSettings(settings: Settings): void {
+  const names = [
+    "cfgStatusLinePreset",
+    "cfgStatusLineSeparator",
+    "cfgStatusLineContextLine",
+    "cfgStatusLineSessionAccent",
+    "cfgStatusLineTransparent",
+    "cfgStatusLineCompactThinkingLevel",
+    "cfgStatusLineShowHookStatus",
+    "cfgStatusLineLeftSegments",
+    "cfgStatusLineRightSegments",
+    "cfgStatusLineSegmentOptions",
+  ] as const;
+  for (const name of names) {
+    const handle = (hostModesSettings as Record<string, unknown>)[name] as { get(scope: Settings): unknown };
+    handle.get(settings);
+  }
+}
 type EventHandler = (event: any, ctx: ExtensionContext) => any;
 
 function createMockExtensionApi(): {
@@ -501,5 +524,48 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     expect(sentCustomMessages).toHaveLength(1);
     expect(sentCustomMessages[0]?.message.customType).toBe("pvp-auto-retry");
     expect(sentCustomMessages[0]?.options?.triggerTurn).toBe(true);
+  });
+
+  it("applies and clears native status-line overrides through the live Settings instance", async () => {
+    const settings = await Settings.init({ inMemory: true });
+    const adapter = adaptSettings(settings);
+    const guard = new SettingsGuard();
+    guard.prepare(settings);
+    readHostStatusLineSettings(settings);
+    const changes: string[] = [];
+    const stopListening = settings.onEffectiveChange(
+      [hostModesSettings.cfgStatusLinePreset, hostModesSettings.cfgStatusLineLeftSegments],
+      setting => changes.push(String((setting as { id?: unknown }).id)),
+    );
+    try {
+      expect(guard.applyOverrides({ interceptFallback: false })).toBe(true);
+      expect(changes).toContain("statusLine.preset");
+      expect(changes).toContain("statusLine.leftSegments");
+      expect(adapter.provenance?.("retry.maxRetries")).toBe("runtime");
+      expect(adapter.provenance?.("retry.modelFallback")).not.toBe("runtime");
+      expect(adapter.provenance?.("statusLine.preset")).toBe("runtime");
+      expect(adapter.get?.("statusLine.preset")).toBe("custom");
+      const left = adapter.get?.("statusLine.leftSegments") as string[];
+      expect(left.indexOf("status")).toBe(left.indexOf("mode") + 1);
+      expect(adapter.get?.("statusLine.rightSegments")).toEqual(["session_name"]);
+      expect(adapter.get?.("statusLine.separator")).toBe("powerline-thin");
+      expect(adapter.get?.("statusLine.showHookStatus")).toBe(false);
+      expect(adapter.get?.("statusLine.segmentOptions")).toEqual({
+        model: { showThinkingLevel: true },
+        path: { abbreviate: true, maxLength: 40, stripWorkPrefix: true },
+        git: { showBranch: true, showStaged: true, showUnstaged: true, showUntracked: true },
+      });
+
+      changes.length = 0;
+      expect(guard.clearAntiFallbackOverrides()).toBe(true);
+      expect(changes).toContain("statusLine.preset");
+      expect(changes).toContain("statusLine.leftSegments");
+      expect(adapter.provenance?.("retry.maxRetries")).not.toBe("runtime");
+      expect(adapter.provenance?.("statusLine.preset")).not.toBe("runtime");
+      expect(adapter.get?.("statusLine.preset")).not.toBe("custom");
+    } finally {
+      stopListening();
+      guard.clearAntiFallbackOverrides();
+    }
   });
 });

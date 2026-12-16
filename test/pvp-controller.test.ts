@@ -195,6 +195,57 @@ describe("PvpController State & Commands", () => {
     expect(settings.overrides["retry.modelFallback"]).toBe(false);
     expect(settings.overrides["retry.fallbackChains"]).toEqual({});
   });
+  it("routes the PVP hook status into the native status line while enabled", () => {
+    const settings = createMockSettings();
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+
+    controller.handleCommand("on", { ui });
+    expect(settings.overrides["statusLine.preset"]).toBe("custom");
+    const left = settings.overrides["statusLine.leftSegments"] as string[];
+    expect(left.indexOf("status")).toBe(left.indexOf("mode") + 1);
+    expect(settings.overrides["statusLine.rightSegments"]).toEqual(["session_name"]);
+    expect(settings.overrides["statusLine.showHookStatus"]).toBe(false);
+    expect(settings.overrides["statusLine.segmentOptions"]).toEqual({
+      model: { showThinkingLevel: true },
+      path: { abbreviate: true, maxLength: 40, stripWorkPrefix: true },
+      git: { showBranch: true, showStaged: true, showUnstaged: true, showUntracked: true },
+    });
+
+    controller.handleCommand("fallback off", { ui });
+    expect(settings.overrides["statusLine.preset"]).toBe("custom");
+    expect(settings.overrides["statusLine.leftSegments"]).toContain("status");
+
+    controller.handleCommand("off", { ui });
+    expect(settings.overrides).toEqual({});
+  });
+
+  it("preserves a custom status line and restores pre-existing runtime overrides on off", () => {
+    const settings = createMockSettings();
+    settings.overrides["statusLine.preset"] = "custom";
+    settings.overrides["statusLine.leftSegments"] = ["vim", "model", "mode", "path"];
+    settings.overrides["statusLine.rightSegments"] = ["session_name"];
+    settings.overrides["statusLine.separator"] = "slash";
+    settings.overrides["statusLine.segmentOptions"] = { path: { maxLength: 12 } };
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+
+    controller.handleCommand("on", { ui });
+    expect(settings.overrides["statusLine.leftSegments"]).toEqual(["vim", "model", "mode", "status", "path"]);
+    expect(settings.overrides["statusLine.rightSegments"]).toEqual(["session_name"]);
+    expect(settings.overrides["statusLine.separator"]).toBe("slash");
+    expect(settings.overrides["statusLine.segmentOptions"]).toEqual({ path: { maxLength: 12 } });
+    expect(settings.overrides["statusLine.showHookStatus"]).toBe(false);
+
+    controller.handleCommand("off", { ui });
+    expect(settings.overrides).toEqual({
+      "statusLine.preset": "custom",
+      "statusLine.leftSegments": ["vim", "model", "mode", "path"],
+      "statusLine.rightSegments": ["session_name"],
+      "statusLine.separator": "slash",
+      "statusLine.segmentOptions": { path: { maxLength: 12 } },
+    });
+  });
 });
 
 describe("PvpController Prompt Recording", () => {
