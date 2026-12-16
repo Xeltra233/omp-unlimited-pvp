@@ -135,7 +135,8 @@ export function formatPvpStatus(
   attemptCount: number = 0,
   theme?: ExtensionUIContext["theme"],
   successTarget?: number,
-  successCount: number = 0
+  successCount: number = 0,
+  interceptFallback: boolean = true
 ): string {
   const label = mode === "persistent" ? "pvp on" : `pvp ${successTarget ?? 0}`;
 
@@ -143,7 +144,8 @@ export function formatPvpStatus(
     return theme ? theme.fg(color as any, text) : text;
   };
 
-  let status = fg("muted", label);
+  const fallbackLabel = interceptFallback ? "拦截回退" : "放行回退";
+  let status = `${fg("muted", label)} ${fg("dim", `· ${fallbackLabel}`)}`;
   if (mode === "limited" && successCount > 0) {
     status += ` ${fg("dim", `(${successCount}/${successTarget ?? 0})`)}`;
   }
@@ -490,7 +492,8 @@ export class PvpController {
       this.attemptCount,
       targetUi.theme,
       this.successTarget,
-      this.successCount
+      this.successCount,
+      this.fallbackIntercept
     );
     if (typeof targetUi.setWidget === "function") {
       // In OMP, statusLine renders hookStatuses in statusHost directly adjacent to hookWidgetContainerBelow.
@@ -501,11 +504,12 @@ export class PvpController {
       const attemptCount = this.attemptCount;
       const successTarget = this.successTarget;
       const successCount = this.successCount;
+      const interceptFallback = this.fallbackIntercept;
       targetUi.setWidget(
         PVP_WIDGET_KEY,
         (_tui, theme) => ({
           render(_width: number): string[] {
-            return [formatPvpStatus(mode, attemptCount, theme, successTarget, successCount)];
+            return [formatPvpStatus(mode, attemptCount, theme, successTarget, successCount, interceptFallback)];
           },
           invalidate(): void {},
         }),
@@ -779,6 +783,7 @@ export class PvpController {
         const reason = this.settingsGuard.prepareError ?? this.settingsGuard.overrideError ?? "设置覆盖被拒绝";
         targetUi?.notify(`PVP: 原生回退覆盖设置失败（${reason}）`, "warning");
       }
+      this.updateUi(targetUi);
     }
     targetUi?.notify(intercept ? "PVP: 拦截原生回退 ON" : "PVP: 不拦截原生回退（放行原生）", "info");
     return intercept;

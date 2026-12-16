@@ -99,7 +99,7 @@ describe("PvpController State & Commands", () => {
     };
 
     controller.enable("persistent", minimalUi as any);
-    expect(minimalUi.statuses[PVP_STATUS_KEY]).toBe("pvp on");
+    expect(minimalUi.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
   });
 
   it("provides argument completions correctly", () => {
@@ -148,11 +148,13 @@ describe("PvpController State & Commands", () => {
     expect(settings.overrides["retry.maxRetries"]).toBe(999999);
     expect(settings.overrides["retry.baseDelayMs"]).toBe(0);
     expect(ui.notifications.at(-1)?.msg).toContain("不拦截原生回退");
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 放行回退"]);
 
     controller.handleCommand("fallback on", { ui });
     expect(controller.interceptsNativeFallback).toBe(true);
     expect(settings.overrides["retry.modelFallback"]).toBe(false);
     expect(settings.overrides["retry.fallbackChains"]).toEqual({});
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
     expect(ui.notifications.at(-1)?.msg).toContain("拦截原生回退 ON");
 
     controller.handleCommand("fallback", { ui });
@@ -289,7 +291,7 @@ describe("PvpController Turn Outcomes & Retries", () => {
     expect(result.success).toBe(false);
     expect(controller.isPendingRetry).toBe(false);
     expect(controller.currentAttempt).toBe(0);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
   });
 
   it("preserves retry count across consecutive retry cycles and before_agent_start", async () => {
@@ -344,7 +346,7 @@ describe("PvpController Turn Outcomes & Retries", () => {
     controller.handleTurnEnd(errorMessage, ui);
     controller.scheduleRetry(sendFn, ui);
     expect(controller.currentAttempt).toBe(1);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 1 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 1 次重试)"]);
     await new Promise((resolve) => setTimeout(resolve, 10));
     controller.recordPrompt("Task 1");
     expect(controller.currentAttempt).toBe(1);
@@ -353,7 +355,7 @@ describe("PvpController Turn Outcomes & Retries", () => {
     controller.handleTurnEnd(errorMessage, ui);
     controller.scheduleRetry(sendFn, ui);
     expect(controller.currentAttempt).toBe(2);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 2 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 2 次重试)"]);
     await new Promise((resolve) => setTimeout(resolve, 10));
     controller.recordPrompt("Task 1");
     expect(controller.currentAttempt).toBe(2);
@@ -374,7 +376,7 @@ describe("PvpController Turn Outcomes & Retries", () => {
     // Count must be reset to 0!
     expect(controller.currentAttempt).toBe(0);
     // Widget must be restored to clean "pvp on" without attempt counter
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
 
     // Subsequent prompt or failure must restart count from 1!
     controller.recordPrompt("Task 2", undefined, ui);
@@ -383,7 +385,7 @@ describe("PvpController Turn Outcomes & Retries", () => {
     controller.handleTurnEnd(errorMessage, ui);
     controller.scheduleRetry(sendFn, ui);
     expect(controller.currentAttempt).toBe(1);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 1 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 1 次重试)"]);
   });
 
   it("resets retry count and cleans UI when a brand new user prompt is submitted", () => {
@@ -403,13 +405,13 @@ describe("PvpController Turn Outcomes & Retries", () => {
     controller.handleTurnEnd(errorMessage, ui);
     controller.scheduleRetry(sendFn, ui);
     expect(controller.currentAttempt).toBe(1);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 1 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 1 次重试)"]);
 
     // User submits a new prompt manually before/during retry:
     controller.recordPrompt("Brand new task B", undefined, ui);
     expect(controller.currentAttempt).toBe(0);
     expect(controller.recordedPrompt).toBe("Brand new task B");
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
   });
 
   it("tracks isRetryInFlight status during scheduling and execution", async () => {
@@ -450,9 +452,9 @@ describe("PvpController Turn Outcomes & Retries", () => {
 
 describe("formatPvpStatus", () => {
   it("formats status string with and without attempts", () => {
-    expect(formatPvpStatus("persistent", 0)).toBe("pvp on");
-    expect(formatPvpStatus("limited", 0, undefined, 3)).toBe("pvp 3");
-    expect(formatPvpStatus("limited", 0, undefined, 3, 1)).toBe("pvp 3 (1/3)");
+    expect(formatPvpStatus("persistent", 0)).toBe("pvp on · 拦截回退");
+    expect(formatPvpStatus("limited", 0, undefined, 3)).toBe("pvp 3 · 拦截回退");
+    expect(formatPvpStatus("limited", 0, undefined, 3, 1)).toBe("pvp 3 · 拦截回退 (1/3)");
     expect(formatPvpStatus("persistent", 3)).toContain("pvp on");
     expect(formatPvpStatus("persistent", 3)).toContain("(第 3 次重试)");
   });
@@ -465,6 +467,8 @@ describe("formatPvpStatus", () => {
     const res = formatPvpStatus("persistent", 2, mockTheme);
     expect(res).toContain("[muted]pvp on[/muted]");
     expect(res).toContain("[dim](第 2 次重试)[/dim]");
+    expect(res).toContain("[dim]· 拦截回退[/dim]");
+    expect(formatPvpStatus("persistent", 0, mockTheme, undefined, 0, false)).toContain("[dim]· 放行回退[/dim]");
   });
 });
 
@@ -479,12 +483,12 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
     expect(controller.currentAttempt).toBe(1);
     expect(controller.lastErrorMessage).toBe("Connection failed");
     expect(ui.notifications.some((n) => n.msg.includes("第 1 次"))).toBe(true);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 1 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 1 次重试)"]);
 
     const count2 = controller.recordRetryAttempt(ui, "Timeout");
     expect(count2).toBe(2);
     expect(controller.currentAttempt).toBe(2);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on (第 2 次重试)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 2 次重试)"]);
   });
 
   it("handleSuccess resets retry count and counts successes in limited mode", () => {
@@ -497,7 +501,7 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
     controller.handleSuccess(ui);
     expect(controller.currentAttempt).toBe(0);
     expect(controller.enabled).toBe(true);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
 
     // Limited mode: failures never consume the target; the n-th success closes it
     controller.enable("limited", ui, 2);
@@ -505,7 +509,7 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
     controller.handleSuccess(ui);
     expect(controller.enabled).toBe(true);
     expect(controller.currentSuccessCount).toBe(1);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp 2 (1/2)"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp 2 · 拦截回退 (1/2)"]);
 
     controller.handleSuccess(ui);
     expect(controller.enabled).toBe(false);
@@ -522,7 +526,7 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
 
     controller.handleAbort(ui);
     expect(controller.currentAttempt).toBe(0);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
   });
 
   it("handleNewPrompt resets count when user submits fresh prompt", () => {
@@ -534,7 +538,7 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
 
     controller.handleNewPrompt(ui);
     expect(controller.currentAttempt).toBe(0);
-    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on"]);
+    expect(ui.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
   });
 
   it("handleMessageEnd modifies assistant error messages when enabled", () => {
