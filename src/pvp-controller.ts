@@ -1093,6 +1093,7 @@ export function installPvpRetryHook(
           const origStreamFn = agent.streamFn;
           agent.streamFn = function (this: LiveAgent, model: unknown, context: unknown, streamOptions?: unknown) {
             const optionsRecord = (streamOptions ?? {}) as Record<string, unknown>;
+            const pvpActive = controller.enabled;
             const requestSignal = optionsRecord.signal as AbortSignal | undefined;
             const baseFetch =
               (optionsRecord.fetch as typeof fetch | undefined) ??
@@ -1171,7 +1172,21 @@ export function installPvpRetryHook(
               return response;
             };
 
-            return origStreamFn.call(this, model, context, { ...optionsRecord, fetch: wrappedFetch });
+            const nextOptions: Record<string, unknown> = { ...optionsRecord, fetch: wrappedFetch };
+            const modelApi =
+              typeof model === "object" && model !== null && "api" in model
+                ? (model as { api?: unknown }).api
+                : undefined;
+            if (pvpActive && (modelApi === "openai-completions" || modelApi === "openrouter")) {
+              // Hand the first failed HTTP attempt to OMP's own retry loop. The
+              // provider's internal transport retry (default 6 attempts) ignores
+              // PVP retry pacing and hides the failure from TurnRecovery; limiting
+              // it to one makes native backoff and fast pacing apply from attempt 1.
+              // Completions adapters honor StreamOptions.maxHttpAttempts; other
+              // APIs (Responses, Anthropic) do not read this option today.
+              nextOptions.maxHttpAttempts = 1;
+            }
+            return origStreamFn.call(this, model, context, nextOptions);
           };
           agent.__pvpStreamWrapped = true;
           cleanups.push(() => {

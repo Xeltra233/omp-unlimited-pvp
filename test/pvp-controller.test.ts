@@ -60,6 +60,39 @@ function createMockSettings(): SettingsLike & { overrides: Record<string, unknow
   };
 }
 
+function installWrappedAgent(controller: PvpController): {
+  agent: { streamFn: (model: unknown, context: unknown, options?: Record<string, unknown>) => unknown };
+  callStream: (model: unknown, fetchImpl: typeof fetch) => { options?: Record<string, unknown> };
+  cleanup: () => void;
+} {
+  const proto: Record<string, unknown> = {
+    prompt() {
+      return "prompted";
+    },
+  };
+  const cleanup = installPvpRetryHook(controller, {
+    sdk: { AgentSession: { prototype: proto } },
+  });
+  let capturedOptions: Record<string, unknown> | undefined;
+  const agent = {
+    continue: async () => {},
+    streamFn: (_model: unknown, _context: unknown, options?: Record<string, unknown>) => {
+      capturedOptions = options;
+      return "stream-result";
+    },
+  };
+  proto.prompt.call({ agent, abort: async () => {} }, "hello");
+  return {
+    agent,
+    callStream: (model: unknown, fetchImpl: typeof fetch) => {
+      capturedOptions = undefined;
+      agent.streamFn(model, { messages: [] }, { fetch: fetchImpl });
+      return { options: capturedOptions };
+    },
+    cleanup,
+  };
+}
+
 describe("PvpController State & Commands", () => {
   it("starts in 'off' mode with no status bar marker", () => {
     const controller = new PvpController();
@@ -700,5 +733,63 @@ describe("PvpController Native In-Place Retry & Hook Mechanisms", () => {
     expect(replaced?.errorMessage).toBe("Rate limit exceeded <!-- quota exceeded -->");
   });
 
+
+  it("forces transient HTTP failures into OMP's native retry loop from the first attempt", async () => {
+    const controller = new PvpController();
+    const ui = createMockUi();
+    controller.enable("persistent", ui);
+    const harness = installWrappedAgent(controller);
+    try {
+      const completions = harness.callStream({ api: "openai-completions" }, (async () =>
+        new Response('{"error":"busy"}', {
+          status: 503,
+          headers: { "content-type": "application/json", "retry-after": "2" },
+        })) as typeof fetch);
+      expect(completions.options?.maxHttpAttempts).toBe(1);
+      const completionsFetch = completions.options?.fetch as typeof fetch;
+      const failed = await completionsFetch("http://fixture.test/v1/chat", {});
+      expect(failed.status).toBe(503);
+      expect(failed.headers.get("retry-after")).toBe("2");
+      expect(await failed.text()).toBe('{"error":"busy"}');
+      expect(controller.pendingFailureEnvelope?.status).toBe(503);
+
+      const openrouter = harness.callStream({ api: "openrouter" }, (async () =>
+        new Response("{}", { status: 503 })) as typeof fetch);
+      expect(openrouter.options?.maxHttpAttempts).toBe(1);
+
+      const responses = harness.callStream({ api: "openai-responses" }, (async () =>
+        new Response('{"error":"busy"}', {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch);
+      expect(responses.options?.maxHttpAttempts).toBeUndefined();
+      const responsesFetch = responses.options?.fetch as typeof fetch;
+      const responsesFailed = await responsesFetch("http://fixture.test/v1/responses", {});
+      expect(responsesFailed.status).toBe(503);
+
+      const successful = harness.callStream({ api: "openai-completions" }, (async () =>
+        new Response("{}", { status: 200 })) as typeof fetch);
+      const successFetch = successful.options?.fetch as typeof fetch;
+      const ok = await successFetch("http://fixture.test/v1/chat", {});
+      expect(ok.status).toBe(200);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("leaves provider transport retry policy untouched while PVP is off", async () => {
+    const controller = new PvpController();
+    const harness = installWrappedAgent(controller);
+    try {
+      const { options } = harness.callStream({ api: "openai-completions" }, (async () =>
+        new Response("unavailable", { status: 503 })) as typeof fetch);
+      expect(options?.maxHttpAttempts).toBeUndefined();
+      const fetchImpl = options?.fetch as typeof fetch;
+      const response = await fetchImpl("http://fixture.test/v1/chat", {});
+      expect(response.status).toBe(503);
+    } finally {
+      harness.cleanup();
+    }
+  });
 
 });
