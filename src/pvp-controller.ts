@@ -471,7 +471,7 @@ export class PvpController {
   }
 
 
-  /** Update footer status and persistent widget docked below the editor with native styling and zero indentation. */
+  /** Update the native hook status rendered by OMP inside its own status UI. */
   updateUi(ui?: PvpUi): void {
     const targetUi = ui ?? this.activeUi;
     if (!targetUi) {
@@ -479,11 +479,16 @@ export class PvpController {
     }
     this.activeUi = targetUi;
 
+    // Use OMP's native hook status so the host renders the indicator in its own
+    // status/prompt chrome, the same native surface as mode badges (e.g. Vibe). Older plugin
+    // versions created a separate belowEditor widget; always clear it so the
+    // status is never duplicated when upgrading inside a live session.
+    if (typeof targetUi.setWidget === "function") {
+      targetUi.setWidget(PVP_WIDGET_KEY, undefined);
+    }
+
     if (this.mode === "off") {
       targetUi.setStatus(PVP_STATUS_KEY, undefined);
-      if (typeof targetUi.setWidget === "function") {
-        targetUi.setWidget(PVP_WIDGET_KEY, undefined);
-      }
       return;
     }
 
@@ -495,29 +500,7 @@ export class PvpController {
       this.successCount,
       this.fallbackIntercept
     );
-    if (typeof targetUi.setWidget === "function") {
-      // In OMP, statusLine renders hookStatuses in statusHost directly adjacent to hookWidgetContainerBelow.
-      // Calling both setStatus and setWidget causes OMP to render duplicate "pvp on" lines.
-      // Therefore, prefer the native belowEditor widget and ensure statusLine hook status is cleared.
-      targetUi.setStatus(PVP_STATUS_KEY, undefined);
-      const mode = this.mode;
-      const attemptCount = this.attemptCount;
-      const successTarget = this.successTarget;
-      const successCount = this.successCount;
-      const interceptFallback = this.fallbackIntercept;
-      targetUi.setWidget(
-        PVP_WIDGET_KEY,
-        (_tui, theme) => ({
-          render(_width: number): string[] {
-            return [formatPvpStatus(mode, attemptCount, theme, successTarget, successCount, interceptFallback)];
-          },
-          invalidate(): void {},
-        }),
-        { placement: "belowEditor" }
-      );
-    } else {
-      targetUi.setStatus(PVP_STATUS_KEY, styledText);
-    }
+    targetUi.setStatus(PVP_STATUS_KEY, styledText);
   }
 
   /** Enable persistent mode (unlimited) or limited mode (auto-off after n successful turns), with anti-fallback protection. */

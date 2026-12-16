@@ -157,9 +157,9 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
 
     const pvpCmd = commands.get("pvp");
     await pvpCmd.handler("", ctx);
-    expect(ctx.statuses[PVP_STATUS_KEY]).toBeUndefined();
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.options).toEqual({ placement: "belowEditor" });
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
+    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toBeUndefined();
+    expect(ctx.widgets[PVP_WIDGET_KEY]?.options).toBeUndefined();
     expect(ctx.notifications[0]?.msg).toBe("PVP ON");
 
     const beforeAgentStart = handlers.get("before_agent_start")![0];
@@ -184,7 +184,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     // Success closes the retry plan and restores the clean status text.
     const successMsg = { role: "assistant" as const, content: [{ type: "text", text: "Done!" }], stopReason: "stop" as const };
     turnEnd({ type: "turn_end", turnIndex: 2, message: successMsg, toolResults: [] }, ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
     expect(sentMessages).toHaveLength(0);
 
     // Abort cancels any pending retry and leaves the mode enabled.
@@ -192,7 +192,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
       { type: "turn_end", turnIndex: 3, message: { role: "assistant", content: [], stopReason: "aborted" }, toolResults: [] },
       ctx
     );
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
   });
 
   it("counts one attempt per gated retry and auto-off after the configured successes", async () => {
@@ -202,7 +202,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
 
     const pvpCmd = commands.get("pvp");
     await pvpCmd.handler("2", ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp 2 · 拦截回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp 2 · 拦截回退");
     expect(ctx.notifications[0]?.msg).toBe("PVP 2");
 
     const beforeAgentStart = handlers.get("before_agent_start")![0];
@@ -221,17 +221,17 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
       },
       ctx
     );
-    controllerAttempts.push(ctx.widgets[PVP_WIDGET_KEY]?.content?.length ?? 0);
+    controllerAttempts.push(ctx.statuses[PVP_STATUS_KEY]?.startsWith("pvp 2") ? 1 : 0);
 
     const successMsg = { role: "assistant" as const, content: [{ type: "text", text: "Success" }], stopReason: "stop" as const };
     turnEnd({ type: "turn_end", turnIndex: 2, message: successMsg, toolResults: [] }, ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp 2 · 拦截回退 (1/2)"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp 2 · 拦截回退 (1/2)");
 
     turnEnd({ type: "turn_end", turnIndex: 3, message: successMsg, toolResults: [] }, ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toBeUndefined();
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBeUndefined();
     expect(ctx.notifications.some((n) => n.msg.includes("PVP OFF"))).toBe(true);
     expect(sentMessages).toHaveLength(0);
-    expect(controllerAttempts).toHaveLength(1);
+    expect(controllerAttempts).toEqual([1]);
   });
   it("intercepts OMP retry_fallback_applied and restores original model", async () => {
     const { api, handlers, commands, setModelMock } = createMockExtensionApi();
@@ -296,7 +296,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     beforeAgentStart({ type: "before_agent_start", prompt: "Hello", systemPrompt: [] }, ctx);
 
     await pvpCmd.handler("fallback off", ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 放行回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 放行回退");
     const retryFallbackApplied = handlers.get("retry_fallback_applied")![0];
     const fallbackEvent = {
       type: "retry_fallback_applied",
@@ -310,7 +310,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     expect(ctx.notifications.some((n) => n.msg.includes("不拦截原生回退"))).toBe(true);
 
     await pvpCmd.handler("fallback on", ctx);
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
     await retryFallbackApplied(fallbackEvent, ctx);
     expect(setModelMock).toHaveBeenCalledTimes(1);
     expect(setModelMock).toHaveBeenCalledWith(originalModel);
@@ -323,8 +323,8 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
 
     const pvpCmd = commands.get("pvp");
     await pvpCmd.handler("", ctx);
-    expect(ctx.statuses[PVP_STATUS_KEY]).toBeUndefined();
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退");
+    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toBeUndefined();
 
     const sessionShutdown = handlers.get("session_shutdown")![0];
     sessionShutdown({ type: "session_shutdown", reason: "quit" }, ctx);
@@ -363,7 +363,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     // `decision: "block"` bypasses OMP's continuation cap, so retries stay unlimited.
     expect(result?.decision).toBe("block");
     expect(result?.reason).toContain("upstream_http2_stream_error");
-    expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toEqual(["pvp on · 拦截回退 (第 1 次重试)"]);
+    expect(ctx.statuses[PVP_STATUS_KEY]).toBe("pvp on · 拦截回退 (第 1 次重试)");
     expect(ctx.notifications.some((n) => n.msg.includes("正在无延迟重试"))).toBe(true);
   });
 
