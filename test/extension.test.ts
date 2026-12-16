@@ -546,7 +546,7 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
       expect(adapter.provenance?.("statusLine.preset")).toBe("runtime");
       expect(adapter.get?.("statusLine.preset")).toBe("custom");
       const left = adapter.get?.("statusLine.leftSegments") as string[];
-      expect(left.indexOf("status")).toBe(left.indexOf("mode") + 1);
+      expect(left.indexOf("mode")).toBe(left.indexOf("status") + 1);
       expect(adapter.get?.("statusLine.rightSegments")).toEqual(["session_name"]);
       expect(adapter.get?.("statusLine.separator")).toBe("powerline-thin");
       expect(adapter.get?.("statusLine.showHookStatus")).toBe(false);

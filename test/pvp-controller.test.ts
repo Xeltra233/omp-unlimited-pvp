@@ -203,7 +203,7 @@ describe("PvpController State & Commands", () => {
     controller.handleCommand("on", { ui });
     expect(settings.overrides["statusLine.preset"]).toBe("custom");
     const left = settings.overrides["statusLine.leftSegments"] as string[];
-    expect(left.indexOf("status")).toBe(left.indexOf("mode") + 1);
+    expect(left.indexOf("mode")).toBe(left.indexOf("status") + 1);
     expect(settings.overrides["statusLine.rightSegments"]).toEqual(["session_name"]);
     expect(settings.overrides["statusLine.showHookStatus"]).toBe(false);
     expect(settings.overrides["statusLine.segmentOptions"]).toEqual({
@@ -220,6 +220,20 @@ describe("PvpController State & Commands", () => {
     expect(settings.overrides).toEqual({});
   });
 
+  it("keeps the PVP status ahead of the mode badge on right-side presets", () => {
+    const settings = createMockSettings();
+    settings.overrides["statusLine.preset"] = "minimal";
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+
+    controller.handleCommand("on", { ui });
+    expect(settings.overrides["statusLine.preset"]).toBe("custom");
+    expect(settings.overrides["statusLine.leftSegments"]).toEqual(["vim", "path", "git"]);
+    const right = settings.overrides["statusLine.rightSegments"] as string[];
+    expect(right).toEqual(["session_name", "mode", "status", "context_pct"]);
+    expect(right.indexOf("status")).toBe(right.indexOf("mode") + 1);
+  });
+
   it("preserves a custom status line and restores pre-existing runtime overrides on off", () => {
     const settings = createMockSettings();
     settings.overrides["statusLine.preset"] = "custom";
@@ -231,7 +245,7 @@ describe("PvpController State & Commands", () => {
     const ui = createMockUi();
 
     controller.handleCommand("on", { ui });
-    expect(settings.overrides["statusLine.leftSegments"]).toEqual(["vim", "model", "mode", "status", "path"]);
+    expect(settings.overrides["statusLine.leftSegments"]).toEqual(["vim", "model", "status", "mode", "path"]);
     expect(settings.overrides["statusLine.rightSegments"]).toEqual(["session_name"]);
     expect(settings.overrides["statusLine.separator"]).toBe("slash");
     expect(settings.overrides["statusLine.segmentOptions"]).toEqual({ path: { maxLength: 12 } });

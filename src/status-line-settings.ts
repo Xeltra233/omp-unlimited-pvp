@@ -141,6 +141,14 @@ function mergeOptions(
   return merged;
 }
 
+/** Insert `status` immediately before `anchor`; returns false when the anchor is absent. */
+function insertBefore(segments: string[], anchor: string): boolean {
+  const index = segments.indexOf(anchor);
+  if (index < 0) return false;
+  segments.splice(index, 0, "status");
+  return true;
+}
+
 /** Insert `status` immediately after `anchor`; returns false when the anchor is absent. */
 function insertAfter(segments: string[], anchor: string): boolean {
   const index = segments.indexOf(anchor);
@@ -158,8 +166,10 @@ export interface StatusLinePlanEntry {
 
 /**
  * Build the session-only status-line overrides that place the PVP hook
- * status inside the native status bar, directly after the native mode
- * segment (where `/vibe` renders its badge).
+ * status inside the native status bar next to the native mode segment
+ * (where `/vibe` renders its badge). On the left side `status` goes before
+ * `mode` and on the right side after it, so it outranks the mode badge when
+ * the bar narrows (for example while goal mode adds its own indicator).
  *
  * Returns undefined when the host does not expose the status-line handles or
  * when the active preset is unknown, so legacy hosts keep their previous
@@ -198,8 +208,10 @@ export function buildStatusLineOverrides(
   ];
 
   if (!left.includes("status") && !right.includes("status")) {
-    if (!insertAfter(left, "mode") && !insertAfter(right, "mode")) {
-      if (!insertAfter(left, "model")) left.unshift("status");
+    if (!insertBefore(left, "mode") && !insertAfter(right, "mode")) {
+      const piIndex = left.indexOf("pi");
+      if (piIndex >= 0) left.splice(piIndex + 1, 0, "status");
+      else left.unshift("status");
     }
   }
 

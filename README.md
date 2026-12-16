@@ -4,11 +4,11 @@
 
 在 OMP 中输入 `/pvp`，可提高原生重试预算、关闭基础退避并禁用模型 Fallback 链，在失败后就地继续请求，直到成功或用户停止。需要保留宿主原生回退时使用 `/pvp fallback off`。OMP 原生恢复逻辑提前结算时，插件会接管续跑，不把供应商失败留在聊天里。具体边界见下文。
 
-## 版本兼容（v0.3.7）
+## 版本兼容（v0.3.8）
 
-当前开发依赖固定为 **OMP 19.3.0**，使用 **Bun 1.4.5** 验证（19.3.0 要求 Bun ≥1.4.4）。v0.3.6 改用原生 `ctx.ui.setStatus` 后，在 OMP 默认状态线预设下实际不可见：`default` 等预设不含 `status` 段，`band` 布局也不显示 hook 行。v0.3.7 在 PVP 启用期间通过会话级 runtime override 临时把状态线切到 `custom` 预设，并将原生 `status` 段插入 `mode` 段之后（与 `/vibe` 的 `Vibe` 模式徽标相邻），保留用户自定义的段、分隔符与 `segmentOptions`，同时关闭 `showHookStatus` 避免重复；PVP 状态文本仍由 `ctx.ui.setStatus` 提供并常驻显示当前回退策略（`pvp on · 拦截回退` / `pvp on · 放行回退`）。改动只存在于当前会话内存，不写入用户配置；`/pvp off` 或计数模式结束时按 provenance 还原原状态线配置（包括原有的 runtime override）。缺少状态线设置句柄的旧宿主会跳过状态线改写，仅保留 `ctx.ui.setStatus` 的 hook 状态行为。v0.3.4 的 `/pvp fallback on|off` 开关保留：默认 `on` 继续锁定模型；`off` 只撤销 PVP 自己写入的 `retry.modelFallback`/`retry.fallbackChains` 覆写并跳过 `retry_fallback_applied` 还原，保留重试加速覆写与 `/pvp <n>` 计数模式。声明宿主范围保留 `>=18.1.14 <19.0.0`，并仅新增 `19.3.0`；未把其他 19.x 版本视为已验收。
+当前开发依赖固定为 **OMP 19.3.0**，使用 **Bun 1.4.5** 验证（19.3.0 要求 Bun ≥1.4.4）。v0.3.6 改用原生 `ctx.ui.setStatus` 后，在 OMP 默认状态线预设下实际不可见：`default` 等预设不含 `status` 段，`band` 布局也不显示 hook 行。v0.3.8 在 PVP 启用期间通过会话级 runtime override 临时把状态线切到 `custom` 预设，并把原生 `status` 段插到 `mode` 段之前（若 `mode` 在右侧则插到其后），使其在状态线变窄时优先级高于模式徽标（例如 goal 模式显示 `Goal` 徽标时不会被挤掉），同时保持与 `/vibe` 的 `Vibe` 模式徽标相邻，保留用户自定义的段、分隔符与 `segmentOptions`，同时关闭 `showHookStatus` 避免重复；PVP 状态文本仍由 `ctx.ui.setStatus` 提供并常驻显示当前回退策略（`pvp on · 拦截回退` / `pvp on · 放行回退`）。改动只存在于当前会话内存，不写入用户配置；`/pvp off` 或计数模式结束时按 provenance 还原原状态线配置（包括原有的 runtime override）。缺少状态线设置句柄的旧宿主会跳过状态线改写，仅保留 `ctx.ui.setStatus` 的 hook 状态行为。v0.3.4 的 `/pvp fallback on|off` 开关保留：默认 `on` 继续锁定模型；`off` 只撤销 PVP 自己写入的 `retry.modelFallback`/`retry.fallbackChains` 覆写并跳过 `retry_fallback_applied` 还原，保留重试加速覆写与 `/pvp <n>` 计数模式。声明宿主范围保留 `>=18.1.14 <19.0.0`，并仅新增 `19.3.0`；未把其他 19.x 版本视为已验收。
 
-当前批次（v0.3.7）在 OMP 19.3.0 上验证：类型检查通过；三个相关测试文件共 57 项通过，包含真实 `Settings` 实例上的 runtime override 写入、宿主状态线有效变更通知与关闭还原断言，以及原生 `setStatus` 状态更新、回退切换刷新和旧版 widget 清理断言；真实 SDK 合成流验证 7 次持久重试、计数模式恢复设置、abort 停止重试、普通 503 基础退避为 0、用户消息不重复，以及 `/pvp fallback off` 后配置的回退链从 `openai/gpt-4o` 原生切到 `openai/gpt-4o-mini` 且插件不再还原模型；真实 bundled CLI 的请求侧与原生 continuation 取消回归均通过。另对用户实装 OMP 19.6.1 宿主源码（`modes/settings` 状态线导出与 `Settings` 写入链路）及 18.22.2 状态线 schema 做了只读核对。未访问真实供应商；未做真实 TUI 截图验收，非 Fetch 传输未验收。v0.3.3 修复的 `queuedOnly` continuation 兼容性仍保留。
+当前批次（v0.3.8）在 OMP 19.3.0 上验证：类型检查通过；三个相关测试文件共 58 项通过，包含真实 `Settings` 实例上的 runtime override 写入、宿主状态线有效变更通知与关闭还原断言，以及原生 `setStatus` 状态更新、回退切换刷新和旧版 widget 清理断言；真实 SDK 合成流验证 7 次持久重试、计数模式恢复设置、abort 停止重试、普通 503 基础退避为 0、用户消息不重复，以及 `/pvp fallback off` 后配置的回退链从 `openai/gpt-4o` 原生切到 `openai/gpt-4o-mini` 且插件不再还原模型；真实 bundled CLI 的请求侧与原生 continuation 取消回归均通过。另对用户实装 OMP 19.6.1 宿主源码（`modes/settings` 状态线导出与 `Settings` 写入链路）及 18.22.2 状态线 schema 做了只读核对。未访问真实供应商；已用真实 OMP 19.6.1 TUI 的 PTY 文本捕获验证 goal 模式与 PVP 状态共存、重试刷新及关闭还原（140/100 列及 80 列无 git 场景），未做截图验收；非 Fetch 传输未验收。v0.3.3 修复的 `queuedOnly` continuation 兼容性仍保留。
 
 历史批次曾逐版本验证 **29 个 18.x 发布版本**：**18.1.14～18.1.22、18.2.0～18.2.11、18.3.0～18.3.5、18.4.0～18.4.1**。18.1.14 是原项目锁文件版本，也是该批验证确认的工作下限；本次未重跑这些旧版，历史证据不自动代表当前改动。以下未明确标注 v0.3.7 的运行记录仍属于此前批次。
 
@@ -43,7 +43,7 @@
   - **常驻模式（`/pvp` 或 `/pvp on`）**：PVP 状态持续生效；单次请求成功后依然保持开启，适合不稳定渠道或高频调优。
   - **计数模式（`/pvp <n>`）**：开启后遇到失败无限自动重试（失败不计次），**累计成功 n 次后自动关闭 PVP 模式**并恢复 OMP 原始设置。
 - 📌 **无缝融入原生 TUI 的固定指示（防滚走）**：
-  - PVP 状态通过原生 `ctx.ui.setStatus` 提供；启用期间经会话级 runtime override 把原生状态线的 `status` 段插入 `mode` 段之后，因此显示在原生状态线上、紧邻 `/vibe` 的 `Vibe` 模式徽标，不创建额外的 `belowEditor` 自定义 widget。此过程保留用户自定义状态线的段/分隔符/选项，且不写入持久化配置；关闭 PVP 后恢复原状态线。若宿主不提供状态线设置句柄，则退化为仅通过 `ctx.ui.setStatus` 提供 hook 状态。
+  - PVP 状态通过原生 `ctx.ui.setStatus` 提供；启用期间经会话级 runtime override 把原生状态线的 `status` 段插到 `mode` 段之前（右侧预设为 `mode` 段之后），因此显示在原生状态线上、优先级高于模式徽标且紧邻 `/vibe` 的 `Vibe` 模式徽标（goal 模式同样可见），不创建额外的 `belowEditor` 自定义 widget。此过程保留用户自定义状态线的段/分隔符/选项，且不写入持久化配置；关闭 PVP 后恢复原状态线。若宿主不提供状态线设置句柄，则退化为仅通过 `ctx.ui.setStatus` 提供 hook 状态。
   - 使用小写字形（`pvp on` / `pvp <n>`）与主题中性灰阶（`theme.fg("muted")` / `theme.fg("dim")`），并常驻显示当前原生回退策略（`拦截回退` / `放行回退`）；沿用原生状态线视觉风格，不承诺与内置组件在所有主题下逐像素一致。
   - 状态文本随聊天滚动固定在原生状态线显示；插件同时清除旧版可能遗留的同名 widget，避免重复显示。
   - 关闭 PVP 或计数模式达成目标后，状态线 runtime override 还原、原生状态标记清除，旧版挂件也一并移除。
@@ -113,7 +113,7 @@ omp -e /path/to/omp-unlimited-pvp
 
 1. **原生就地重试（In-Place Retry）**：当开启 PVP 模式时，插件深度联动 OMP / Pi 核心运行循环，在模型请求或网络失败时就地移除报错 assistant 消息并直接在底层状态机就地重试（`agent.continue()`）。OMP 原生链接管不了失败时（重试预算耗尽、判定不可重试、Fallback 路径先结算），插件用 `session_stop` 续跑接管；最后兜底才发一条 `display: false` 的隐藏消息重启回合，因此聊天记录里不会出现重复的用户消息或重试噪声。
 2. **防 Fallback 拦截与设置覆盖（可切换）**：开启 PVP 时，`SettingsGuard` 通过当前 OMP 版本可用的通道写入内存级覆写：保持重试链路就绪、解除次数上限（`retry.maxRetries = 999999`）与退避延迟（`retry.baseDelayMs`/`retry.maxDelayMs = 0`）。默认还禁用 `retry.modelFallback`、清空 `retry.fallbackChains` 并拦截 `retry_fallback_applied` 还原，锁定当前所选模型；`/pvp fallback off` 后上述两项回退覆写与模型还原拦截会被撤销，原生回退链和原生回退设置重新生效。覆写只是加速手段；写不进去时 PVP 依旧开启，由续跑兜底保证不终结。
-3. **状态同步与尝试计数**：`ctx.ui.setStatus` 提供状态文本，并通过会话级 runtime override 将其接入原生状态线的 `status` 段（位于 `mode` 段之后、紧邻 `/vibe` 徽标）；常驻显示当前模式与回退策略（如 `pvp on · 拦截回退`、`pvp 3 · 放行回退 (1/3)`），重试或切换 `/pvp fallback` 时实时更新并追加 `(第 X 次重试)`。
+3. **状态同步与尝试计数**：`ctx.ui.setStatus` 提供状态文本，并通过会话级 runtime override 将其接入原生状态线的 `status` 段（位于 `mode` 段之前，右侧预设为之后；紧邻 `/vibe` 徽标且优先级高于模式徽标）；常驻显示当前模式与回退策略（如 `pvp on · 拦截回退`、`pvp 3 · 放行回退 (1/3)`），重试或切换 `/pvp fallback` 时实时更新并追加 `(第 X 次重试)`。
 4. **成功判定与生命周期**：
    - 收到 `stop` 或 `length` 等正常终结信号即判定为成功，重试计数清零。
    - 计数模式（`<n>`）累计成功达到目标后自动执行 `disable()`、还原 OMP 原始设置并发送 `PVP OFF` 通知。
