@@ -70,7 +70,7 @@ export default function pvpExtension(pi: ExtensionAPI): void {
       if (sessionSettings !== undefined && sessionSettings !== boundSettingsScope) {
         boundSettingsScope = sessionSettings;
         guard.prepare(sessionSettings);
-        if (controller.enabled) guard.applyAntiFallbackOverrides();
+        if (controller.enabled) guard.applyOverrides({ interceptFallback: controller.interceptsNativeFallback });
       }
       // A model switch must invalidate a parked gate: the wait belonged to the
       // old endpoint, and its late resume must never restart the new model's run.
@@ -108,7 +108,7 @@ export default function pvpExtension(pi: ExtensionAPI): void {
         // onSession apply the overrides then. Only a bound-but-failed write is
         // a real problem worth surfacing.
         if (guard.hasScope) {
-          const overridesActive = guard.applyAntiFallbackOverrides();
+          const overridesActive = guard.applyOverrides({ interceptFallback: controller.interceptsNativeFallback });
           if (!overridesActive) {
             const overrideFailure = guard.prepareError ?? guard.overrideError ?? "设置覆盖被拒绝";
             ctx.ui.notify(`PVP: OMP 重试参数不可覆写（${overrideFailure}），续跑由插件兜底。`, "warning");
@@ -233,7 +233,7 @@ export default function pvpExtension(pi: ExtensionAPI): void {
   // Anti-Fallback safety net: if OMP emits retry_fallback_applied while PVP is enabled,
   // immediately restore the session to the original model.
   pi.on("retry_fallback_applied", async (event, ctx) => {
-    if (controller.enabled && originalModel) {
+    if (controller.enabled && controller.interceptsNativeFallback && originalModel) {
       try {
         ctx.ui.notify(
           `PVP: 检测到模型 Fallback (${event.from} -> ${event.to})，已强制拦截并还原为原始模型`,

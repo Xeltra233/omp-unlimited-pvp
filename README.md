@@ -1,16 +1,16 @@
 # omp-unlimited-pvp
 
-**oh-my-pi (OMP)** 专用的无限自动重试插件，支持防模型 Fallback 锁定与 0 延迟无冷却调度。
+**oh-my-pi (OMP)** 专用的无限自动重试插件，支持防模型 Fallback 锁定（可关闭拦截以放行 OMP 原生回退）与 0 延迟无冷却调度。
 
-在 OMP 中输入 `/pvp`，可提高原生重试预算、关闭基础退避并禁用模型 Fallback 链，在失败后就地继续请求，直到成功或用户停止。OMP 原生恢复逻辑提前结算时，插件会接管续跑，不把供应商失败留在聊天里。具体边界见下文。
+在 OMP 中输入 `/pvp`，可提高原生重试预算、关闭基础退避并禁用模型 Fallback 链，在失败后就地继续请求，直到成功或用户停止。需要保留宿主原生回退时使用 `/pvp fallback off`。OMP 原生恢复逻辑提前结算时，插件会接管续跑，不把供应商失败留在聊天里。具体边界见下文。
 
-## 版本兼容（v0.3.3）
+## 版本兼容（v0.3.4）
 
-当前开发依赖固定为 **OMP 19.3.0**，使用 **Bun 1.4.5** 验证（19.3.0 要求 Bun ≥1.4.4）。v0.3.3 修复了 `agent.continue(signal, options)` 包装器丢失 `queuedOnly` 的问题：队列为空时不额外请求模型，普通续跑仍正常工作。声明的宿主范围保留 `>=18.1.14 <19.0.0`，并仅新增 `19.3.0`；未把其他 19.x 版本视为已验收。
+当前开发依赖固定为 **OMP 19.3.0**，使用 **Bun 1.4.5** 验证（19.3.0 要求 Bun ≥1.4.4）。v0.3.4 新增 `/pvp fallback on|off` 原生回退拦截开关：默认 `on` 继续锁定模型；`off` 只撤销 PVP 自己写入的 `retry.modelFallback`/`retry.fallbackChains` 覆写并跳过 `retry_fallback_applied` 还原，保留重试加速覆写与 `/pvp <n>` 计数模式。声明宿主范围保留 `>=18.1.14 <19.0.0`，并仅新增 `19.3.0`；未把其他 19.x 版本视为已验收。
 
-本次 19.3.0 验证：类型检查通过；三个相关测试文件共 50 项通过，包括 PVP 关闭、门禁放行和拒绝三条原生 Agent 队列回归；真实 SDK 合成流验证 6 次失败后第 7 次成功、计数模式恢复设置、abort 停止重试、用户消息不重复，以及普通 503 基础退避为 0；真实 bundled CLI 的请求侧与原生 continuation 取消回归均通过，原请求 `aborted`、下一请求单次 POST 200 后 `completed`，进程和端口均释放。均未访问真实供应商；TUI 外观和非 Fetch 传输未验收。
+当前批次（v0.3.4）在 OMP 19.3.0 上验证：类型检查通过；三个相关测试文件共 54 项通过；真实 SDK 合成流验证 7 次持久重试、计数模式恢复设置、abort 停止重试、普通 503 基础退避为 0、用户消息不重复，以及 `/pvp fallback off` 后配置的回退链从 `openai/gpt-4o` 原生切到 `openai/gpt-4o-mini` 且插件不再还原模型；真实 bundled CLI 的请求侧与原生 continuation 取消回归均通过。未访问真实供应商；TUI 外观和非 Fetch 传输未验收。v0.3.3 修复的 `queuedOnly` continuation 兼容性仍保留。
 
-历史批次曾逐版本验证 **29 个 18.x 发布版本**：**18.1.14～18.1.22、18.2.0～18.2.11、18.3.0～18.3.5、18.4.0～18.4.1**。18.1.14 是原项目锁文件版本，也是该批验证确认的工作下限；本次未重跑这些旧版，历史证据不自动代表当前改动。以下未明确标注 v0.3.3 的运行记录仍属于此前批次。
+历史批次曾逐版本验证 **29 个 18.x 发布版本**：**18.1.14～18.1.22、18.2.0～18.2.11、18.3.0～18.3.5、18.4.0～18.4.1**。18.1.14 是原项目锁文件版本，也是该批验证确认的工作下限；本次未重跑这些旧版，历史证据不自动代表当前改动。以下未明确标注 v0.3.4 的运行记录仍属于此前批次。
 
 - 设置覆写按当前会话的设置对象自动适配两条通道：旧版点分路径 `override`/`clearOverride`；或会话自身 `session.settings` 实例的 `writeValue`/`clearOverrideValue`，配合 SDK 导出的真实 `retry.*` handle（`cfgRetry*`）。不使用模块级单例或自建 handle，也不会在插件加载器里查一份独立的 `config/registry` 副本。
 - 设置覆写不可用时只告警、不再拒绝开启：续跑由插件兜底，不依赖覆写是否成功。
@@ -24,20 +24,21 @@
 - 真 `abort_and_prompt` 替换中，旧请求返回 `aborted`；新请求独立停泊，恢复后由新请求自己的 POST 200 与 `prompt_result completed` 收尾，不复活旧请求。
 - v0.3.2 的真实 OMP 18.4.1 RPC 取消回归覆盖 SDK 请求侧等待与原生 continuation 等待：`false` 后原提示返回 `aborted`、`agentInvoked=true`、`sessionSettled=true` 且会话 idle；恢复后 2.5s 不复活旧请求，下一提示单次 POST 200 真正完成且不重复。
 
-**实现边界**：原生重试预算为 `999999`，并非数学意义上的无限；普通 503 的基础退避为 0。供应商 Retry-After、额度等待、上下文恢复等仍由 OMP 原生逻辑决定。abort 与上下文溢出始终交给 OMP 处理，PVP 不重试。零延迟只保证在事件触发后立即续跑，不保证每次派发时间完全一致。
+**实现边界**：原生重试预算为 `999999`，并非数学意义上的无限；普通 503 的基础退避为 0（`retry.baseDelayMs=0`，`calculateRetryBackoffDelayMs` 不再产生 2s/4s/8s 递增等待）。供应商 Retry-After、额度等待、限流原因自带退避、上下文恢复等仍由 OMP 原生逻辑决定；安装 `omp-wakeguard` 且门禁停泊时也会等待探测放行，`auto_retry_end` 兜底重启使用固定 1.2s 定时。abort 与上下文溢出始终交给 OMP 处理，PVP 不重试。零延迟只保证在事件触发后立即续跑，不保证每次派发时间完全一致。
 
 
 ---
 
 ## 🌟 核心特性
 
-- ⚡ **无冷却立即重试（Zero Cooldown）**：绕过 OMP 内置的指数回退延迟（2s、4s、8s 等），在请求失败并结算后立即重新发起。
+- ⚡ **无冷却立即重试（Zero Cooldown）**：覆盖 `retry.baseDelayMs=0`/`retry.maxDelayMs=0`，绕过 OMP 内置的指数回退延迟（默认 500ms 起、翻倍、上限 8s，并带 25% 向下抖动），在请求失败并结算后立即重新发起。
 - ♾️ **无限次重试（Unlimited Retries）**：突破 OMP 默认 3 次重试上限，自动循环重试直至成功。
 - 🛡️ **原生防 Fallback 保障（Anti-Fallback Protection）**：
   - **动态运行时覆盖**：按当前会话设置对象自动适配两条通道——旧版点分路径 `override`/`clearOverride`，或 OMP 18.4 会话 `session.settings` 实例的 `writeValue`/`clearOverrideValue` 配合 SDK 导出的真实 `retry.*` handle（`cfgRetry*`）；不使用独立 `config/registry` 副本查找。覆盖内容为关闭 `retry.modelFallback`、清空 `retry.fallbackChains`，并保持 `retry.enabled = true` 以使用原生就地重试；
   - **模型锁定与还原**：在会话启动时记录活跃模型，若捕获到任何意外的 `retry_fallback_applied` 事件，立即发出通知并强制通过 `pi.setModel` 切回原始模型。实时 `pi.setModel` 会在执行原操作**之前**先取消旧 gate（OMP 没有 `model_select` 事件），避免过期 `wait` 影响新模型回合。
   - **纯内存安全运行**：退出 PVP 或会话注销（`session_shutdown`）时自动完整清除 override 覆盖，绝不污染用户的 `config.yml` 或 `settings.json` 本地物理配置文件。
   - **绝不污染错误消息**：杜绝传统插件强行注入 `"quota exceeded"` 伪造额度耗尽的做法（该做法在 OMP 中会被识别为 `Flag.UsageLimit` 导致账号被锁），完全以纯净合规的系统级方式接管重试。
+  - **原生回退拦截开关**：`/pvp fallback on`（默认）拦截 OMP 原生模型回退；`/pvp fallback off` 不拦截，清除 PVP 自己写入的 `retry.modelFallback`/`retry.fallbackChains` 覆写并跳过 `retry_fallback_applied` 的模型还原，由 OMP 原生回退链接管。重试加速覆写（`enabled`/`maxRetries`/`baseDelayMs`/`maxDelayMs`）保持生效。
 - 🎯 **双重运行模式**：
   - **常驻模式（`/pvp` 或 `/pvp on`）**：PVP 状态持续生效；单次请求成功后依然保持开启，适合不稳定渠道或高频调优。
   - **计数模式（`/pvp <n>`）**：开启后遇到失败无限自动重试（失败不计次），**累计成功 n 次后自动关闭 PVP 模式**并恢复 OMP 原始设置。
@@ -99,18 +100,19 @@ omp -e /path/to/omp-unlimited-pvp
 | `/pvp` | 常驻模式 | `PVP ON` | 开启无限重试常驻模式，输入框下方与状态栏均原生呈现顶格对齐的 `pvp on`（不随聊天滚动）；成功后继续保持。同时激活防 Fallback 保护。 |
 | `/pvp on` | 常驻模式 | `PVP ON` | 与 `/pvp` 等价，显式开启常驻模式。 |
 | `/pvp <n>` | 计数模式 | `PVP <n>` | 开启计数重试模式，输入框下方与状态栏均原生呈现顶格对齐的 `pvp <n>`（进度显示为 `(x/n)`）；**累计成功 n 次后自动关闭并提示 `PVP OFF`，恢复 OMP 原生设置**。 |
+| `/pvp fallback on\|off` | 回退拦截开关 | `PVP: 拦截/不拦截原生回退` | 默认 `on` 拦截 OMP 原生模型回退；`off` 不拦截并放行宿主原生回退链。省略参数 `/pvp fallback` 只查询当前状态。 |
 | `/pvp off` | 关闭 | `PVP OFF` | 手动关闭 PVP 模式，取消所有挂起重试，彻底清理常驻挂件与状态栏，恢复 OMP 原始设置。 |
 
 ### 参数补全
 
-输入 `/pvp ` 并按 `Tab` 键即可自动补全参数：`on`、`off`。
+输入 `/pvp ` 并按 `Tab` 键即可自动补全参数：`on`、`off`、`fallback on`、`fallback off`。
 
 ---
 
 ## 🔍 工作原理
 
 1. **原生就地重试（In-Place Retry）**：当开启 PVP 模式时，插件深度联动 OMP / Pi 核心运行循环，在模型请求或网络失败时就地移除报错 assistant 消息并直接在底层状态机就地重试（`agent.continue()`）。OMP 原生链接管不了失败时（重试预算耗尽、判定不可重试、Fallback 路径先结算），插件用 `session_stop` 续跑接管；最后兜底才发一条 `display: false` 的隐藏消息重启回合，因此聊天记录里不会出现重复的用户消息或重试噪声。
-2. **防 Fallback 拦截与设置覆盖**：开启 PVP 时，`SettingsGuard` 通过当前 OMP 版本可用的通道写入内存级覆写：禁用 `retry.modelFallback`、清空 `retry.fallbackChains`、保持重试链路就绪、解除次数上限（`retry.maxRetries = 999999`）与退避延迟（`retry.baseDelayMs`/`retry.maxDelayMs = 0`），锁定当前所选模型。覆写只是加速手段；写不进去时 PVP 依旧开启，由续跑兜底保证不终结。
+2. **防 Fallback 拦截与设置覆盖（可切换）**：开启 PVP 时，`SettingsGuard` 通过当前 OMP 版本可用的通道写入内存级覆写：保持重试链路就绪、解除次数上限（`retry.maxRetries = 999999`）与退避延迟（`retry.baseDelayMs`/`retry.maxDelayMs = 0`）。默认还禁用 `retry.modelFallback`、清空 `retry.fallbackChains` 并拦截 `retry_fallback_applied` 还原，锁定当前所选模型；`/pvp fallback off` 后上述两项回退覆写与模型还原拦截会被撤销，原生回退链和原生回退设置重新生效。覆写只是加速手段；写不进去时 PVP 依旧开启，由续跑兜底保证不终结。
 3. **状态同步与尝试计数**：重试发生时实时更新挂载在输入框下方的 widget 与底部状态栏标记（`pvp on (第 X 次重试)`），清楚感知当前重试进度。
 4. **成功判定与生命周期**：
    - 收到 `stop` 或 `length` 等正常终结信号即判定为成功，重试计数清零。

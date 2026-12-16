@@ -8,19 +8,23 @@ export interface SettingsLike {
   provenance?(path: string): string | undefined;
 }
 
-/** The retry knobs PVP pins so OMP never falls back to another model. */
-const ANTI_FALLBACK_OVERRIDES: Array<[string, unknown]> = [
-  ["retry.modelFallback", false],
-  ["retry.fallbackChains", {}],
+/** Retry knobs PVP pins for immediate in-place retries. */
+const RETRY_OVERRIDES: Array<[string, unknown]> = [
   ["retry.enabled", true],
   ["retry.maxRetries", 999999],
   ["retry.baseDelayMs", 0],
   ["retry.maxDelayMs", 0],
 ];
 
-/** Every override id, for the reverse path. */
-const OVERRIDE_IDS: string[] = ANTI_FALLBACK_OVERRIDES.map(([id]) => id);
+/** Native model-fallback knobs; only pinned while interception is enabled. */
+const FALLBACK_OVERRIDES: Array<[string, unknown]> = [
+  ["retry.modelFallback", false],
+  ["retry.fallbackChains", {}],
+];
 
+const ALL_OVERRIDES: Array<[string, unknown]> = [...RETRY_OVERRIDES, ...FALLBACK_OVERRIDES];
+const ALL_OVERRIDE_IDS: string[] = ALL_OVERRIDES.map(([id]) => id);
+const FALLBACK_OVERRIDE_IDS: string[] = FALLBACK_OVERRIDES.map(([id]) => id);
 /**
  * Applies runtime retry overrides on the *live session's* settings instance.
  * The namespace-level settings object is a different instance in the bundled
@@ -30,7 +34,8 @@ export class SettingsGuard {
   private customSettings?: SettingsLike;
   private scope?: unknown;
   private overridesApplied: boolean = false;
-
+  /** Override ids this guard itself wrote, so pre-existing runtime overrides stay untouched. */
+  private appliedIds = new Set<string>();
   constructor(customSettings?: SettingsLike) {
     this.customSettings = customSettings;
   }
@@ -70,23 +75,42 @@ export class SettingsGuard {
   }
 
   /**
-   * Write every anti-fallback override, then prove each one landed by reading
-   * the effective value back from the instance. A write that only reached a
-   * value cache nobody reads would still report `applied`, which is the false
+   * Write the retry overrides, then prove each one landed by reading the
+   * effective value back from the instance. A write that only reached a value
+   * cache nobody reads would still report `applied`, which is the false
    * success this readback exists to reject.
+   *
+   * `interceptFallback` defaults to true (PVP locks the current model). When
+   * false, only PVP's own fallback overrides are cleared and the host's native
+   * fallback chains/settings stay in charge.
    */
-  applyAntiFallbackOverrides(): boolean {
+  applyOverrides(options: { interceptFallback?: boolean } = {}): boolean {
+    const interceptFallback = options.interceptFallback !== false;
     const s = this.resolveSettings();
     if (!s) return false;
 
+    const desired = interceptFallback ? ALL_OVERRIDES : RETRY_OVERRIDES;
+    const desiredIds = new Set(desired.map(([id]) => id));
+    const clearIds = FALLBACK_OVERRIDE_IDS.filter(id => !desiredIds.has(id) && this.appliedIds.has(id));
+
     try {
-      for (const [id, value] of ANTI_FALLBACK_OVERRIDES) s.override(id, value);
+      for (const id of clearIds) {
+        s.clearOverride(id);
+        this.appliedIds.delete(id);
+      }
+      for (const [id, value] of desired) {
+        s.override(id, value);
+        this.appliedIds.add(id);
+      }
     } catch (error) {
       this.overrideError = error instanceof Error ? error.message : String(error);
       return false;
     }
 
-    const unproven = OVERRIDE_IDS.filter(id => !this.isOverrideEffective(s, id));
+    const unproven = [
+      ...desired.map(([id]) => id).filter(id => !this.isOverrideEffective(s, id)),
+      ...clearIds.filter(id => this.isOverrideEffective(s, id)),
+    ];
     if (unproven.length > 0) {
       this.overrideError = `readback did not confirm override: ${unproven.join(", ")}`;
       return false;
@@ -94,6 +118,11 @@ export class SettingsGuard {
     this.overrideError = undefined;
     this.overridesApplied = true;
     return true;
+  }
+
+  /** Backward-compatible default: retry tuning plus native fallback interception. */
+  applyAntiFallbackOverrides(): boolean {
+    return this.applyOverrides({ interceptFallback: true });
   }
 
   /** An override is effective only when the instance reports the real `runtime` source. */
@@ -112,7 +141,8 @@ export class SettingsGuard {
     if (!s) return false;
 
     try {
-      for (const id of OVERRIDE_IDS) s.clearOverride(id);
+      for (const id of ALL_OVERRIDE_IDS) s.clearOverride(id);
+      this.appliedIds.clear();
       this.overridesApplied = false;
       return true;
     } catch {

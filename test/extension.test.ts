@@ -275,6 +275,45 @@ describe("PVP Extension End-to-End Lifecycle in OMP", () => {
     expect(setModelMock).toHaveBeenCalledWith(originalModel);
   });
 
+  it("allows OMP native fallback without restoring the model when interception is off", async () => {
+    const { api, handlers, commands, setModelMock } = createMockExtensionApi();
+    pvpExtension(api);
+    const originalModel: Model = {
+      id: "claude-3-5-sonnet",
+      name: "Claude 3.5 Sonnet",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      contextWindow: 200000,
+      maxTokens: 8192,
+      reasoning: false,
+      inputPrice: 0,
+      outputPrice: 0,
+    };
+    const ctx = createMockContext(originalModel);
+    const pvpCmd = commands.get("pvp");
+    await pvpCmd.handler("on", ctx);
+    const beforeAgentStart = handlers.get("before_agent_start")![0];
+    beforeAgentStart({ type: "before_agent_start", prompt: "Hello", systemPrompt: [] }, ctx);
+
+    await pvpCmd.handler("fallback off", ctx);
+    const retryFallbackApplied = handlers.get("retry_fallback_applied")![0];
+    const fallbackEvent = {
+      type: "retry_fallback_applied",
+      from: "anthropic/claude-3-5-sonnet",
+      to: "openai/gpt-4o",
+      role: "default",
+    };
+    await retryFallbackApplied(fallbackEvent, ctx);
+    expect(setModelMock).not.toHaveBeenCalled();
+    expect(ctx.notifications.some((n) => n.msg.includes("检测到模型 Fallback"))).toBe(false);
+    expect(ctx.notifications.some((n) => n.msg.includes("不拦截原生回退"))).toBe(true);
+
+    await pvpCmd.handler("fallback on", ctx);
+    await retryFallbackApplied(fallbackEvent, ctx);
+    expect(setModelMock).toHaveBeenCalledTimes(1);
+    expect(setModelMock).toHaveBeenCalledWith(originalModel);
+  });
+
   it("cleans up on session shutdown", async () => {
     const { api, handlers, commands } = createMockExtensionApi();
     pvpExtension(api);

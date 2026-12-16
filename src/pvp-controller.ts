@@ -22,7 +22,7 @@ export type PvpUi = Pick<ExtensionUIContext, "notify" | "setStatus"> & {
 };
 export type PvpCommandContext = Pick<ExtensionCommandContext, "ui">;
 
-const COMMAND_MODES = ["on", "off"] as const;
+const PVP_ARGUMENT_COMPLETIONS = ["on", "off", "fallback on", "fallback off"] as const;
 
 /** Custom message type used when PVP has to restart a turn the host already settled. */
 export const PVP_RETRY_MESSAGE_TYPE = "pvp-auto-retry";
@@ -165,6 +165,8 @@ export function formatPvpStatus(
  * - "off": disabled, no retries, status bar hidden, original OMP settings active.
  */
 export class PvpController {
+  /** Whether OMP's native model fallback stays intercepted while PVP is on. */
+  private fallbackIntercept: boolean = true;
   private mode: PvpMode = "off";
   private successTarget: number | undefined = undefined;
   private successCount: number = 0;
@@ -222,6 +224,11 @@ export class PvpController {
 
   get enabled(): boolean {
     return this.mode !== "off";
+  }
+
+  /** True while OMP's native model fallback is intercepted (default). */
+  get interceptsNativeFallback(): boolean {
+    return this.fallbackIntercept;
   }
 
   get isPendingRetry(): boolean {
@@ -521,7 +528,7 @@ export class PvpController {
     if (ui) {
       this.activeUi = ui;
     }
-    this.settingsGuard.applyAntiFallbackOverrides();
+    this.settingsGuard.applyOverrides({ interceptFallback: this.fallbackIntercept });
     this.updateUi(ui);
   }
 
@@ -762,11 +769,35 @@ export class PvpController {
     this.retryInFlight = false;
     this.abortRetryWaits();
   }
+  /** Toggle whether OMP's native model fallback is intercepted while PVP is enabled. */
+  setFallbackInterception(intercept: boolean, ui?: PvpUi): boolean {
+    this.fallbackIntercept = intercept;
+    const targetUi = ui ?? this.activeUi;
+    if (this.enabled) {
+      const overridesActive = this.settingsGuard.applyOverrides({ interceptFallback: intercept });
+      if (!overridesActive && this.settingsGuard.hasScope) {
+        const reason = this.settingsGuard.prepareError ?? this.settingsGuard.overrideError ?? "设置覆盖被拒绝";
+        targetUi?.notify(`PVP: 原生回退覆盖设置失败（${reason}）`, "warning");
+      }
+    }
+    targetUi?.notify(intercept ? "PVP: 拦截原生回退 ON" : "PVP: 不拦截原生回退（放行原生）", "info");
+    return intercept;
+  }
 
-  /** Apply the public `/pvp [on|off|<n>]` command grammar. */
+  /** Apply the public `/pvp [on|off|<n>|fallback on|off]` command grammar. */
   handleCommand(args: string, ctx: PvpCommandContext): void {
     this.activeUi = ctx.ui;
     const command = args.trim().toLowerCase();
+
+    const fallback = /^fallback(?:\s+(on|off))?$/.exec(command);
+    if (fallback) {
+      if (fallback[1] === undefined) {
+        ctx.ui.notify(`PVP: 原生回退当前${this.fallbackIntercept ? "拦截 ON" : "不拦截 OFF"}`, "info");
+      } else {
+        this.setFallbackInterception(fallback[1] === "on", ctx.ui);
+      }
+      return;
+    }
 
     if (command === "" || command === "on") {
       this.enable("persistent", ctx.ui);
@@ -789,7 +820,7 @@ export class PvpController {
       return;
     }
 
-    ctx.ui.notify("用法：/pvp、/pvp on、/pvp <n>（n 次成功后自动关闭）或 /pvp off", "warning");
+    ctx.ui.notify("用法：/pvp、/pvp on、/pvp <n>（n 次成功后自动关闭）、/pvp fallback on|off 或 /pvp off", "warning");
   }
 
   /**
@@ -1134,6 +1165,6 @@ export function installPvpRetryHook(
 
 export function getPvpArgumentCompletions(prefix: string): Array<{ value: string; label: string }> | null {
   const normalizedPrefix = prefix.trim().toLowerCase();
-  const values = COMMAND_MODES.filter((value) => value.startsWith(normalizedPrefix));
+  const values = PVP_ARGUMENT_COMPLETIONS.filter((value) => value.startsWith(normalizedPrefix));
   return values.length > 0 ? values.map((value) => ({ value, label: value })) : null;
 }

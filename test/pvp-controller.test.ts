@@ -6,6 +6,7 @@ import {
   PvpController,
   PVP_STATUS_KEY,
   PVP_WIDGET_KEY,
+  SettingsGuard,
   type PvpAgentMessage,
   type PvpUi,
 } from "../src/pvp-controller.js";
@@ -54,6 +55,8 @@ function createMockSettings(): SettingsLike & { overrides: Record<string, unknow
     clearOverride: mock((path: string) => {
       delete overrides[path];
     }),
+    get: (path: string) => overrides[path],
+    provenance: (path: string) => (path in overrides ? "runtime" : "global"),
   };
 }
 
@@ -103,6 +106,8 @@ describe("PvpController State & Commands", () => {
     expect(getPvpArgumentCompletions("")).toEqual([
       { value: "on", label: "on" },
       { value: "off", label: "off" },
+      { value: "fallback on", label: "fallback on" },
+      { value: "fallback off", label: "fallback off" },
     ]);
     expect(getPvpArgumentCompletions("o")).toEqual([
       { value: "on", label: "on" },
@@ -114,7 +119,78 @@ describe("PvpController State & Commands", () => {
     expect(getPvpArgumentCompletions("of")).toEqual([
       { value: "off", label: "off" },
     ]);
+    expect(getPvpArgumentCompletions("fallback")).toEqual([
+      { value: "fallback on", label: "fallback on" },
+      { value: "fallback off", label: "fallback off" },
+    ]);
+    expect(getPvpArgumentCompletions("fallback o")).toEqual([
+      { value: "fallback on", label: "fallback on" },
+      { value: "fallback off", label: "fallback off" },
+    ]);
     expect(getPvpArgumentCompletions("invalid")).toBeNull();
+  });
+
+  it("toggles native fallback interception through /pvp fallback on|off", () => {
+    const settings = createMockSettings();
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+    expect(controller.interceptsNativeFallback).toBe(true);
+
+    controller.handleCommand("on", { ui });
+    expect(settings.overrides["retry.modelFallback"]).toBe(false);
+    expect(settings.overrides["retry.fallbackChains"]).toEqual({});
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+
+    controller.handleCommand("fallback off", { ui });
+    expect(controller.interceptsNativeFallback).toBe(false);
+    expect(settings.overrides["retry.modelFallback"]).toBeUndefined();
+    expect(settings.overrides["retry.fallbackChains"]).toBeUndefined();
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+    expect(settings.overrides["retry.baseDelayMs"]).toBe(0);
+    expect(ui.notifications.at(-1)?.msg).toContain("不拦截原生回退");
+
+    controller.handleCommand("fallback on", { ui });
+    expect(controller.interceptsNativeFallback).toBe(true);
+    expect(settings.overrides["retry.modelFallback"]).toBe(false);
+    expect(settings.overrides["retry.fallbackChains"]).toEqual({});
+    expect(ui.notifications.at(-1)?.msg).toContain("拦截原生回退 ON");
+
+    controller.handleCommand("fallback", { ui });
+    expect(ui.notifications.at(-1)?.msg).toContain("拦截 ON");
+
+    controller.handleCommand("off", { ui });
+    expect(settings.overrides).toEqual({});
+  });
+
+  it("applies a fallback-off preference when PVP is enabled later", () => {
+    const settings = createMockSettings();
+    const controller = new PvpController(settings);
+    const ui = createMockUi();
+
+    controller.handleCommand("fallback off", { ui });
+    expect(settings.overrides).toEqual({});
+
+    controller.handleCommand("on", { ui });
+    expect(controller.interceptsNativeFallback).toBe(false);
+    expect(settings.overrides["retry.modelFallback"]).toBeUndefined();
+    expect(settings.overrides["retry.fallbackChains"]).toBeUndefined();
+    expect(settings.overrides["retry.enabled"]).toBe(true);
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+  });
+
+  it("preserves unrelated runtime fallback overrides when applied with interception off", () => {
+    const settings = createMockSettings();
+    settings.override("retry.modelFallback", true);
+    const guard = new SettingsGuard(settings);
+
+    expect(guard.applyOverrides({ interceptFallback: false })).toBe(true);
+    expect(settings.overrides["retry.modelFallback"]).toBe(true);
+    expect(settings.overrides["retry.fallbackChains"]).toBeUndefined();
+    expect(settings.overrides["retry.maxRetries"]).toBe(999999);
+
+    expect(guard.applyOverrides({ interceptFallback: true })).toBe(true);
+    expect(settings.overrides["retry.modelFallback"]).toBe(false);
+    expect(settings.overrides["retry.fallbackChains"]).toEqual({});
   });
 });
 

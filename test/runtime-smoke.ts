@@ -10,6 +10,8 @@ const originalPrompt = AgentSession.prototype.prompt;
 const settings = await Settings.init({ inMemory: true, overrides: { "retry.enabled": false } });
 const adapter = await adaptSettings(settings);
 const baseline = adapter.get?.("retry.maxRetries");
+const baselineModelFallback = adapter.get?.("retry.modelFallback");
+const baselineFallbackChains = adapter.get?.("retry.fallbackChains");
 const model = catalog.getBundledModel("openai", "gpt-4o");
 assert(model, "bundled fixture model exists");
 const authStorage = await AuthStorage.create(":memory:");
@@ -65,6 +67,8 @@ try {
   assert.equal(adapter.get?.("retry.enabled"), true);
   assert.equal(adapter.get?.("retry.modelFallback"), false);
   assert.equal(adapter.get?.("retry.maxRetries"), 999999);
+  assert.equal(adapter.get?.("retry.baseDelayMs"), 0);
+  assert.equal(adapter.get?.("retry.maxDelayMs"), 0);
   await session.prompt("persistent fixture");
   await session.waitForIdle();
   assert.equal(attempts, 7);
@@ -80,6 +84,15 @@ try {
   assert.equal(attempts, 3, "upstream stream disconnect is retried in place");
   assert.equal(users(), 2);
   assert.equal(adapter.get?.("retry.maxRetries"), baseline, "limited mode restores retry settings after the target success");
+
+  await session.prompt("/pvp fallback off");
+  await session.prompt("/pvp on");
+  assert.equal(adapter.get?.("retry.modelFallback"), baselineModelFallback, "fallback off keeps the native modelFallback setting");
+  assert.equal(adapter.get?.("retry.fallbackChains"), baselineFallbackChains, "fallback off keeps the native fallback chains");
+  assert.equal(adapter.get?.("retry.maxRetries"), 999999, "retry tuning stays active with fallback interception off");
+  await session.prompt("/pvp fallback on");
+  assert.equal(adapter.get?.("retry.modelFallback"), false, "fallback on pins native model fallback off");
+  assert.equal(adapter.get?.("retry.maxRetries"), 999999);
 
   await session.prompt("/pvp 2");
   attempts = 0; failures = 0; errorText = "503 Service unavailable";

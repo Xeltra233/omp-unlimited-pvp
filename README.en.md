@@ -1,16 +1,16 @@
 # omp-unlimited-pvp
 
-Unlimited automatic retry plugin specifically crafted for **oh-my-pi (OMP)** with anti-fallback model locking and zero-cooldown scheduling.
+Unlimited automatic retry plugin specifically crafted for **oh-my-pi (OMP)** with switchable anti-fallback model locking and zero-cooldown scheduling.
 
-Enter `/pvp` to raise the native retry budget, disable base backoff and model fallback chains, and retry in place until success or user cancellation. When OMP's native recovery settles a failure first, the plugin takes over instead of leaving the provider error in the chat. See the implementation limits below.
+Enter `/pvp` to raise the native retry budget, disable base backoff and model fallback chains, and retry in place until success or user cancellation. Use `/pvp fallback off` when native host fallback should remain available. When OMP's native recovery settles a failure first, the plugin takes over instead of leaving the provider error in the chat. See the implementation limits below.
 
-## Compatibility (v0.3.3)
+## Compatibility (v0.3.4)
 
-Development dependencies are pinned to **OMP 19.3.0**, verified with **Bun 1.4.5** (OMP 19.3.0 requires Bun ≥1.4.4). v0.3.3 preserves the `queuedOnly` option when wrapping `agent.continue(signal, options)`: an empty queue does not trigger an extra model request, while ordinary continuation still works. The declared host range retains `>=18.1.14 <19.0.0` and adds only `19.3.0`; other 19.x versions are not treated as verified.
+Development dependencies are pinned to **OMP 19.3.0**, verified with **Bun 1.4.5** (OMP 19.3.0 requires Bun ≥1.4.4). v0.3.4 adds the `/pvp fallback on|off` native fallback interception toggle: default `on` keeps model locking; `off` only clears the plugin's own `retry.modelFallback`/`retry.fallbackChains` overrides and skips `retry_fallback_applied` restoration, leaving retry acceleration overrides and `/pvp <n>` counted mode intact. The declared host range retains `>=18.1.14 <19.0.0` and adds only `19.3.0`; other 19.x versions are not treated as verified.
 
-This 19.3.0 pass covered typechecking and 50 tests across the three affected test files, including native Agent queue regressions with PVP off, gate allowance, and gate denial. The real SDK with a synthetic stream verified success after six failures, counted-mode settings restoration, abort, no duplicate user prompts, and zero ordinary-503 base backoff. Both request-side and native-continuation cancellation regressions passed on the real bundled CLI: the original ticket was `aborted`, the next completed through one POST 200, and processes and ports were released. No real provider was contacted; TUI appearance and non-Fetch transports were not verified.
+This v0.3.4 pass on OMP 19.3.0 covered typechecking and 54 tests across the three affected test files. The real SDK with a synthetic stream verified 7 persistent attempts, counted-mode settings restoration, abort, zero ordinary-503 base backoff, no duplicate user prompts, and that after `/pvp fallback off` a configured fallback chain moved natively from `openai/gpt-4o` to `openai/gpt-4o-mini` without the plugin restoring the original model. Both request-side and native-continuation cancellation regressions passed on the real bundled CLI. No real provider was contacted; TUI appearance and non-Fetch transports were not verified. The `queuedOnly` continuation fix from v0.3.3 remains in place.
 
-A historical batch individually verified **29 releases in 18.x**: **18.1.14–18.1.22, 18.2.0–18.2.11, 18.3.0–18.3.5, 18.4.0–18.4.1**. 18.1.14 was the original lockfile version and that batch's verified floor. These older versions were not rerun in this pass, so historical evidence does not automatically cover the current changes. Runtime records below that do not explicitly name v0.3.3 remain evidence from earlier batches.
+A historical batch individually verified **29 releases in 18.x**: **18.1.14–18.1.22, 18.2.0–18.2.11, 18.3.0–18.3.5, 18.4.0–18.4.1**. 18.1.14 was the original lockfile version and that batch's verified floor. These older versions were not rerun in this pass, so historical evidence does not automatically cover the current changes. Runtime records below that do not explicitly name v0.3.4 remain evidence from earlier batches.
 
 - Settings overrides adapt to the live session settings object via two channels: the legacy dotted-path `override`/`clearOverride` API, or the session's own `session.settings` instance using `writeValue`/`clearOverrideValue` with the SDK's genuine `retry.*` handles (`cfgRetry*`). No module-level singleton or synthetic handles are used, and no separate `config/registry` copy is looked up inside the plugin loader. A failed override only warns: the plugin still enables, because the continuation backstop does not depend on it. Deferred imports can no longer reinstall hooks after teardown.
 
@@ -22,20 +22,21 @@ Verification in an earlier standalone compatibility batch loaded the installed p
 - With real `abort_and_prompt`, the old ticket is `aborted`; the replacement parks independently, then completes through its own successful POST and `prompt_result completed`. The old request is not revived.
 - The v0.3.2 cancellation regression uses the real OMP 18.4.1 RPC host and covers both SDK request waits and native continuation waits: `false` yields an `aborted` original ticket with `agentInvoked=true`, `sessionSettled=true`, and an idle session. Recovery cannot revive it during a 2.5-second observation; the next prompt completes through one POST 200 without duplication.
 
-**Limits:** the native retry budget is `999999`, not mathematical infinity. Ordinary 503 base backoff is zero; provider Retry-After, quota waits and context recovery remain governed by OMP. Aborts and context overflows are always left to OMP. Zero delay means continuing immediately once the failure is observed, not identical dispatch timing every round.
+**Limits:** the native retry budget is `999999`, not mathematical infinity. Ordinary 503 base backoff is zero (`retry.baseDelayMs=0`, so `calculateRetryBackoffDelayMs` no longer produces the 2s/4s/8s ramp). Provider Retry-After, quota waits, rate-limit-specific backoff and context recovery remain governed by OMP. With `omp-wakeguard` installed and a gate parked, retries wait for the probe release; the `auto_retry_end` restart fallback uses a fixed 1.2s timer. Aborts and context overflows are always left to OMP. Zero delay means continuing immediately once the failure is observed, not identical dispatch timing every round.
 
 
 ---
 
 ## 🌟 Key Features
 
-- ⚡ **Zero-Cooldown Immediate Retry**: Completely bypasses OMP's built-in exponential backoff delays (2s, 4s, 8s, etc.), re-dispatching immediately after turn settle.
+- ⚡ **Zero-Cooldown Immediate Retry**: Overrides `retry.baseDelayMs=0`/`retry.maxDelayMs=0` to bypass OMP's built-in exponential backoff (default 500ms base, doubling, 8s cap with 25% downward jitter), re-dispatching immediately after turn settle.
 - ♾️ **Unlimited Retries**: Removes OMP's default retry limit, continuously retrying until success.
 - 🛡️ **Native Anti-Fallback Protection**:
   - **Dynamic Runtime Overrides**: Adapts to the live session settings object via two channels — the legacy dotted-path `override`/`clearOverride` API, or the OMP 18.4 session `session.settings` instance using `writeValue`/`clearOverrideValue` with the SDK's genuine `retry.*` handles (`cfgRetry*`); no separate `config/registry` copy is looked up. Disables `retry.modelFallback`, clears `retry.fallbackChains`, and keeps `retry.enabled = true` for native in-place recovery.
   - **Model Locking & Restoration**: Snapshots the active model on agent start. If any unexpected `retry_fallback_applied` event is detected, it alerts the UI and forcibly switches back via `pi.setModel`. A live `pi.setModel` cancels old gates **before** performing the original operation; OMP has no `model_select` event, so this explicit cancellation is what prevents a stale `wait` from affecting the new model's run.
   - **Clean In-Memory Operation**: All overrides are cleared in memory upon disabling PVP or session shutdown (`session_shutdown`), leaving user configuration files untouched.
   - **No Error Message Pollution**: Avoids injecting dummy `"quota exceeded"` markers that would otherwise trigger OMP's `Flag.UsageLimit` and lock API credentials.
+  - **Native Fallback Interception Toggle**: `/pvp fallback on` (default) blocks OMP native model fallback. `/pvp fallback off` clears the plugin's own `retry.modelFallback`/`retry.fallbackChains` overrides and skips the `retry_fallback_applied` model restoration, letting OMP's native fallback chain take over. Retry acceleration overrides (`enabled`/`maxRetries`/`baseDelayMs`/`maxDelayMs`) stay active.
 - 🎯 **Dual Modes**:
   - **Persistent Mode (`/pvp` or `/pvp on`)**: Keeps retrying upon failures, remains enabled even after success.
   - **Counted Mode (`/pvp <n>`)**: Retries on failure without limit (failures are never counted); **automatically turns off after n successful turns** and restores OMP settings.
@@ -90,18 +91,19 @@ Inside OMP interactive shell, enter:
 | `/pvp` | Persistent | `PVP ON` | Activates persistent infinite retry mode with anti-fallback protection. |
 | `/pvp on` | Persistent | `PVP ON` | Explicit alias for `/pvp`. |
 | `/pvp <n>` | Counted | `PVP <n>` | Unlimited retries on failure; **automatically disables after n successful turns (progress shown as `(x/n)`) and notifies `PVP OFF`**. |
+| `/pvp fallback on\|off` | Fallback toggle | `PVP: 拦截/不拦截原生回退` | Default `on` intercepts OMP native model fallback; `off` lets the host's native fallback chain run. `/pvp fallback` without a value only reports the current state. |
 | `/pvp off` | Disabled | `PVP OFF` | Disables PVP, clears status widgets, and restores original OMP settings. |
 
 ### Argument Completion
 
-Type `/pvp ` and press `Tab` to autocomplete `on`, `off`.
+Type `/pvp ` and press `Tab` to autocomplete `on`, `off`, `fallback on`, `fallback off`.
 
 ---
 
 ## 🔍 How It Works
 
 1. **Native In-Place Retry**: When PVP is enabled, the plugin hooks into the underlying agent execution loop. Upon error, it removes the failed assistant message and retries in place (`agent.continue()`). When the native chain cannot continue (budget exhausted, error classified non-retryable, fallback path settled first), a `session_stop` continuation takes over; only as a last resort does the plugin restart the turn with one hidden `display: false` message, so no duplicate user messages or retry noise reach the transcript.
-2. **Anti-Fallback & Zero Delay**: Writes in-memory overrides through whichever channel the running OMP version supports: model fallback off (`retry.modelFallback = false`), fallback chains cleared, retry delay removed (`retry.baseDelayMs`/`retry.maxDelayMs = 0`), attempt cap lifted (`retry.maxRetries = 999999`), which locks the selected model. Overrides are an accelerator; if they cannot be written, PVP still enables and the continuation backstop keeps turns alive.
+2. **Anti-Fallback & Zero Delay (Toggleable)**: Writes in-memory overrides through whichever channel the running OMP version supports: retry chain enabled, attempt cap lifted (`retry.maxRetries = 999999`), and retry delay removed (`retry.baseDelayMs`/`retry.maxDelayMs = 0`). By default it also disables `retry.modelFallback`, clears `retry.fallbackChains`, and intercepts `retry_fallback_applied` restoration to lock the selected model; `/pvp fallback off` removes those two fallback overrides and the model-restoration interception so native fallback settings and chains apply again. Overrides are an accelerator; if they cannot be written, PVP still enables and the continuation backstop keeps turns alive.
 3. **Live Status Synchronization**: Real-time status update below the input editor (`pvp on (第 X 次重试)`).
 4. **Lifecycle & Completion**: Resets retry count to zero upon successful turn completion (`stop` / `length`). In counted mode (`/pvp <n>`), increments the success counter and automatically turns off once n successes are reached.
 5. **Optional Wake-Guard Coordination** (nothing changes if it is not installed): when `omp-wakeguard` is loaded alongside, PVP synchronously publishes one gate request on the event-bus channel `omp-wakeguard:before-retry:v1` before every native retry:
